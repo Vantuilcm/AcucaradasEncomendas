@@ -209,9 +209,15 @@ export class AdminModalityReapprovalService {
     decisionId: string;
     rejectionReason?: string;
   }): Promise<AdminDecisionResult> {
+    const current = await this.getRequest(params.requestId);
+    if (!current) throw new Error('Solicitação não encontrada.');
+    // M297: electric proposals must use decideElectricBicycleModalityProposalClassification — never M270.
+    if (current.requestedModality === 'electric_bicycle') {
+      throw new Error(
+        'Proposta elétrica: use a classificação administrativa (M296), não a decisão operacional.'
+      );
+    }
     if (params.decision === 'approve') {
-      const current = await this.getRequest(params.requestId);
-      if (!current) throw new Error('Solicitação não encontrada.');
       const gate = approvalBlockedByMissingRequiredDocs(
         current.requestedModality,
         current.requestedDocumentRefs || {}

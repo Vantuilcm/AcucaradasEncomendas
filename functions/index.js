@@ -2819,3 +2819,17 @@ const {
   secureInitialRegistrationDocumentRead: secureInitialRegistrationDocumentReadFn,
 } = require('./initialRegistrationDocumentRead');
 exports.secureInitialRegistrationDocumentRead = secureInitialRegistrationDocumentReadFn;
+
+// M295 — generation-bound cadastral selfie read for electric modality proposals (Admin SDK).
+const {
+  secureModalityProposalSelfieRead: secureModalityProposalSelfieReadFn,
+} = require('./secureModalityProposalSelfieRead');
+exports.secureModalityProposalSelfieRead = secureModalityProposalSelfieReadFn;
+
+// M296 — privileged classification of proposed electric_bicycle on modality requests.
+const {
+  decideElectricBicycleModalityProposalClassification:
+    decideElectricBicycleModalityProposalClassificationFn,
+} = require('./electricBicycleModalityProposalClassification');
+exports.decideElectricBicycleModalityProposalClassification =
+  decideElectricBicycleModalityProposalClassificationFn;

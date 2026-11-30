@@ -95,16 +95,18 @@ describe('M277 admin modality reapproval helpers', () => {
     const dashboard = fs.readFileSync(path.join(__dirname, '../AdminDashboardScreen.tsx'), 'utf8');
     expect(service).toMatch(/secureModalityDocumentRead/);
     expect(service).toMatch(/decideModalityChangeRequest/);
+    expect(service).toMatch(/electric_bicycle/);
     expect(service).not.toMatch(/getDownloadURL|getSignedUrl/);
     expect(panel).not.toMatch(/getDownloadURL|getSignedUrl/);
     expect(service).not.toMatch(/updateDoc\(\s*[^)]*delivery_drivers|updateDriver\(/);
     expect(panel).not.toMatch(/updateDoc\(.*delivery_drivers|updateDriver\(/);
     expect(service).not.toMatch(/['"]vehicle\.type['"]/);
+    expect(panel).toMatch(/admin-approve-proposal-classification/);
     expect(dashboard).toMatch(/AdminModalityReapprovalPanel/);
     expect(dashboard).toMatch(/isAdmin/);
   });
 
-  it('AUI48 M276 courier UI bytes preserved (DriverVehicleScreen + service unchanged in this mission)', () => {
+  it('AUI48 M276 courier UI bytes preserved (DriverVehicleScreen unchanged; request service typed for M297)', () => {
     const { execSync } = require('child_process');
     const screenBlob = execSync('git hash-object src/screens/DriverVehicleScreen.tsx', {
       encoding: 'utf8',
@@ -113,7 +115,8 @@ describe('M277 admin modality reapproval helpers', () => {
       encoding: 'utf8',
     }).trim();
     expect(screenBlob).toBe('5865d21406cdc810a3cf2416a4fbcf4dcb6eee2d');
-    expect(serviceBlob).toBe('4da12728a6cdce712f92075daa83a9e7df8363c8');
+    // M297: RequestModalityType + proposal classification fields; ENABLED still excludes electric.
+    expect(serviceBlob).toBe('7b447678165da0223d7c42e5e528e8ecff772bcf');
   });
 
   it('AUI51 electric_bicycle not an enabled approval modality for admin helpers', () => {

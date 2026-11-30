@@ -176,6 +176,6 @@ describe('M290 admin electric bicycle classification UI', () => {
     const index = execSync('git hash-object functions/index.js', { encoding: 'utf8' }).trim();
     expect(m288).toBe('058a2106048d1fbcebdaf8d67b9600a818ae500e');
     expect(m289).toBe('75f8779ef64cb9c1b6f9c369c32c0b9dbabaa0d3');
-    expect(index).toBe('deb3bbc23c15e2dcb5b7e8a087e119f9b6bc2703');
+    expect(index).toBe('ca19c17b8c67f9912ab1b687021fbce416733d98');
   });
 });

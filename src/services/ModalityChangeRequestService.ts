@@ -3,6 +3,7 @@
  * Sequence: create draft → Storage upload (draft) → update refs → submit.
  * Document view: secureModalityDocumentRead only (generation-bound callable; no client URL issuance).
  */
+import type { ElectricBicycleTechnicalDeclaration } from '../types/DeliveryDriver';
 import { getCourierDocumentPolicy } from '../utils/courierDocumentPolicy';
 
 export type ModalityRequestStatus =
@@ -13,7 +14,7 @@ export type ModalityRequestStatus =
   | 'rejected'
   | 'cancelled';
 
-export type RequestModalityType = 'motorcycle' | 'car' | 'bicycle';
+export type RequestModalityType = 'motorcycle' | 'car' | 'bicycle' | 'electric_bicycle';
 
 export type RequestedVehicle = {
   type: RequestModalityType;
@@ -22,6 +23,32 @@ export type RequestedVehicle = {
   year: number;
   plate: string;
   color: string;
+};
+
+/** Authoritative proposal classification map (M293/M296). Admin SDK / Function only. */
+export type ElectricBicycleProposalClassificationRecord = {
+  decision?: 'approved' | 'rejected' | string;
+  decisionId?: string;
+  criteriaVersion?: string;
+  analyzedRequestVersion?: number;
+  proposedVehicleIdentity?: {
+    type: string;
+    brand: string;
+    model: string;
+    year: number;
+    color: string;
+  };
+  previousModality?: string;
+  technicalDeclarationFingerprint?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  rejectionReason?: string;
+  reviewedDocumentEvidence?: {
+    docKey?: string;
+    bucket?: string;
+    storagePath?: string;
+    contentGeneration?: string;
+  };
 };
 
 export type DocumentRefEntry = {
@@ -52,6 +79,10 @@ export type ModalityChangeRequest = {
   reviewedAt?: string;
   decisionId?: string;
   operationalCommit?: { applied?: boolean; committedModality?: string; committedAt?: string };
+  /** M292 technical declaration for electric proposals (client-editable before submit). */
+  electricBicycleTechnicalDeclaration?: ElectricBicycleTechnicalDeclaration;
+  /** M296 authoritative proposal classification — never written by client UI. */
+  electricBicycleProposalClassification?: ElectricBicycleProposalClassificationRecord;
 };
 
 export type SecureDocumentReadResult = {
