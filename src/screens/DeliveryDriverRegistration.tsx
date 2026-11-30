@@ -16,12 +16,31 @@ import * as DocumentPicker from '../compat/expoDocumentPicker';
 import { s } from '../config/firebase';
 import { DeliveryDriverService } from '../services/DeliveryDriverService';
 import { useAuth } from '../contexts/AuthContext';
-import { DeliveryDriver, DeliveryDriverUpdate } from '../types/DeliveryDriver';
+import {
+  DeliveryDriver,
+  DeliveryDriverUpdate,
+  ElectricBicycleTechnicalDeclaration,
+} from '../types/DeliveryDriver';
+import { getCourierDocumentPolicy } from '../utils/courierDocumentPolicy';
+
+export type RegistrationVehicleType =
+  | 'car'
+  | 'bicycle'
+  | 'motorcycle'
+  | 'electric_bicycle';
 
 /** Allowed fields for owner update — must omit Rules-protected admin fields (T22). */
 export type DriverRegistrationUpdatePayload = Pick<
   DeliveryDriverUpdate,
-  'name' | 'phone' | 'email' | 'cpf' | 'cnh' | 'vehicle' | 'documents' | 'availability'
+  | 'name'
+  | 'phone'
+  | 'email'
+  | 'cpf'
+  | 'cnh'
+  | 'vehicle'
+  | 'documents'
+  | 'availability'
+  | 'electricBicycleTechnicalDeclaration'
 >;
 
 export type DriverRegistrationCreatePayload = Omit<
@@ -35,12 +54,14 @@ export type DriverRegistrationFormSnapshot = {
   email: string;
   cpf: string;
   cnh: string;
-  vehicleType: 'car' | 'bicycle' | 'motorcycle';
+  vehicleType: RegistrationVehicleType;
   vehicleBrand: string;
   vehicleModel: string;
   vehicleYear: string;
   vehiclePlate: string;
   vehicleColor: string;
+  /** Required when vehicleType === electric_bicycle; omitted from payload otherwise. */
+  electricBicycleTechnicalDeclaration?: ElectricBicycleTechnicalDeclaration;
 };
 
 export type DriverRegistrationDocUrls = {
@@ -59,9 +80,108 @@ export type DriverRegistrationExistingSnapshot = {
   availability?: DeliveryDriver['availability'];
 } | null;
 
+export const ENABLED_REGISTRATION_VEHICLE_TYPES: RegistrationVehicleType[] = [
+  'motorcycle',
+  'car',
+  'bicycle',
+  'electric_bicycle',
+];
+
+export function isEnabledRegistrationVehicleType(
+  type: string
+): type is RegistrationVehicleType {
+  return (ENABLED_REGISTRATION_VEHICLE_TYPES as string[]).includes(type);
+}
+
+/** Build 1318: insurance mandatory for legacy modalities. Electric uses M249/M286 optional. */
+export function isRegistrationInsuranceRequired(
+  vehicleType: RegistrationVehicleType
+): boolean {
+  if (vehicleType === 'motorcycle' || vehicleType === 'car' || vehicleType === 'bicycle') {
+    return true;
+  }
+  const policy = getCourierDocumentPolicy(vehicleType);
+  return !!(policy && policy.insurance);
+}
+
+/**
+ * Client-side CONTRAN_996_2023_COMMON_EBIKE_V1 gate (complementary to M285 Function).
+ * Returns null when valid; otherwise a Portuguese error message.
+ */
+export function validateElectricBicycleTechnicalDeclaration(
+  raw: ElectricBicycleTechnicalDeclaration | null | undefined
+): string | null {
+  if (!raw || typeof raw !== 'object') {
+    return 'Declaração técnica da bicicleta elétrica é obrigatória.';
+  }
+  const requiredBool = [
+    'twoWheels',
+    'pedalAssist',
+    'noManualPropulsionThrottle',
+  ] as const;
+  for (const key of requiredBool) {
+    if (typeof raw[key] !== 'boolean') {
+      return `Declaração técnica inválida: ${key}.`;
+    }
+  }
+  if (typeof raw.auxiliaryMotorNominalPowerWattsMax !== 'number' ||
+      !Number.isFinite(raw.auxiliaryMotorNominalPowerWattsMax)) {
+    return 'Potência nominal do motor auxiliar inválida.';
+  }
+  if (typeof raw.electricAssistSpeedLimitKmh !== 'number' ||
+      !Number.isFinite(raw.electricAssistSpeedLimitKmh)) {
+    return 'Velocidade máxima de assistência elétrica inválida.';
+  }
+  if ('walkAssistModeMaxKmh' in raw && raw.walkAssistModeMaxKmh !== undefined) {
+    if (typeof raw.walkAssistModeMaxKmh !== 'number' ||
+        !Number.isFinite(raw.walkAssistModeMaxKmh)) {
+      return 'Limite de assistência a pé inválido.';
+    }
+  }
+  if (raw.twoWheels !== true) {
+    return 'A bicicleta elétrica deve ter duas rodas.';
+  }
+  if (raw.pedalAssist !== true) {
+    return 'Pedal assistido é obrigatório.';
+  }
+  if (raw.noManualPropulsionThrottle !== true) {
+    return 'Acelerador manual de propulsão não é permitido nesta modalidade.';
+  }
+  if (raw.auxiliaryMotorNominalPowerWattsMax < 0 ||
+      raw.auxiliaryMotorNominalPowerWattsMax > 1000) {
+    return 'Potência nominal deve ser no máximo 1000 W.';
+  }
+  if (raw.electricAssistSpeedLimitKmh < 0 ||
+      raw.electricAssistSpeedLimitKmh > 32) {
+    return 'Assistência elétrica deve ser no máximo 32 km/h.';
+  }
+  if (raw.walkAssistModeMaxKmh !== undefined &&
+      (raw.walkAssistModeMaxKmh < 0 || raw.walkAssistModeMaxKmh > 6)) {
+    return 'Assistência a pé deve ser no máximo 6 km/h.';
+  }
+  return null;
+}
+
+export function cloneElectricBicycleTechnicalDeclaration(
+  raw: ElectricBicycleTechnicalDeclaration
+): ElectricBicycleTechnicalDeclaration {
+  const out: ElectricBicycleTechnicalDeclaration = {
+    twoWheels: raw.twoWheels,
+    auxiliaryMotorNominalPowerWattsMax: raw.auxiliaryMotorNominalPowerWattsMax,
+    pedalAssist: raw.pedalAssist,
+    electricAssistSpeedLimitKmh: raw.electricAssistSpeedLimitKmh,
+    noManualPropulsionThrottle: raw.noManualPropulsionThrottle,
+  };
+  if (raw.walkAssistModeMaxKmh !== undefined) {
+    out.walkAssistModeMaxKmh = raw.walkAssistModeMaxKmh;
+  }
+  return out;
+}
+
 /**
  * Builds create vs update payloads for delivery_drivers registration.
  * Update path intentionally omits userId/status/rating/totalDeliveries/totalEarnings/createdAt.
+ * Never writes electricBicycleClassification (M284/M285 privileged only).
  */
 export function buildDriverRegistrationWritePlan(
   userId: string,
@@ -92,27 +212,13 @@ export function buildDriverRegistrationWritePlan(
       workingDays: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'] as DeliveryDriver['availability']['workingDays'],
     };
 
-  if (existing) {
-    return {
-      mode: 'update',
-      driverId: existing.id,
-      payload: {
-        name: form.name,
-        phone: form.phone,
-        email: form.email,
-        cpf: form.cpf,
-        cnh: form.cnh,
-        vehicle,
-        documents,
-        availability,
-      },
-    };
-  }
+  const techDecl =
+    form.vehicleType === 'electric_bicycle' && form.electricBicycleTechnicalDeclaration
+      ? cloneElectricBicycleTechnicalDeclaration(form.electricBicycleTechnicalDeclaration)
+      : undefined;
 
-  return {
-    mode: 'create',
-    payload: {
-      userId,
+  if (existing) {
+    const payload: DriverRegistrationUpdatePayload = {
       name: form.name,
       phone: form.phone,
       email: form.email,
@@ -120,12 +226,39 @@ export function buildDriverRegistrationWritePlan(
       cnh: form.cnh,
       vehicle,
       documents,
-      status: 'pending',
-      rating: 0,
-      totalDeliveries: 0,
-      totalEarnings: 0,
       availability,
-    },
+    };
+    if (techDecl) {
+      payload.electricBicycleTechnicalDeclaration = techDecl;
+    }
+    return {
+      mode: 'update',
+      driverId: existing.id,
+      payload,
+    };
+  }
+
+  const createPayload: DriverRegistrationCreatePayload = {
+    userId,
+    name: form.name,
+    phone: form.phone,
+    email: form.email,
+    cpf: form.cpf,
+    cnh: form.cnh,
+    vehicle,
+    documents,
+    status: 'pending',
+    rating: 0,
+    totalDeliveries: 0,
+    totalEarnings: 0,
+    availability,
+  };
+  if (techDecl) {
+    createPayload.electricBicycleTechnicalDeclaration = techDecl;
+  }
+  return {
+    mode: 'create',
+    payload: createPayload,
   };
 }
 
@@ -151,7 +284,7 @@ export default function DeliveryDriverRegistration() {
     email: string;
     cpf: string;
     cnh: string;
-    vehicleType: 'car' | 'bicycle' | 'motorcycle';
+    vehicleType: RegistrationVehicleType;
     vehicleBrand: string;
     vehicleModel: string;
     vehicleYear: string;
@@ -169,6 +302,23 @@ export default function DeliveryDriverRegistration() {
     vehicleYear: '',
     vehiclePlate: '',
     vehicleColor: '',
+  });
+  const [techDecl, setTechDecl] = useState<{
+    twoWheels: boolean;
+    auxiliaryMotorNominalPowerWattsMax: string;
+    pedalAssist: boolean;
+    electricAssistSpeedLimitKmh: string;
+    noManualPropulsionThrottle: boolean;
+    walkAssistEnabled: boolean;
+    walkAssistModeMaxKmh: string;
+  }>({
+    twoWheels: true,
+    auxiliaryMotorNominalPowerWattsMax: '',
+    pedalAssist: true,
+    electricAssistSpeedLimitKmh: '',
+    noManualPropulsionThrottle: true,
+    walkAssistEnabled: false,
+    walkAssistModeMaxKmh: '',
   });
 
   useEffect(() => {
@@ -294,30 +444,85 @@ export default function DeliveryDriverRegistration() {
       return;
     }
 
+    if (!isEnabledRegistrationVehicleType(form.vehicleType)) {
+      Alert.alert(
+        'Erro',
+        'Tipo de veículo inválido. Use motorcycle, car, bicycle ou electric_bicycle.'
+      );
+      return;
+    }
+
+    const policy = getCourierDocumentPolicy(form.vehicleType);
+    if (!policy) {
+      Alert.alert('Erro', 'Tipo de veículo não suportado.');
+      return;
+    }
+
     if (
       !form.name ||
       !form.phone ||
       !form.email ||
       !form.cpf ||
-      !form.cnh ||
       !form.vehicleBrand ||
       !form.vehicleModel ||
       !form.vehicleYear ||
-      !form.vehiclePlate ||
       !form.vehicleColor
     ) {
       Alert.alert('Erro', 'Preencha todos os dados pessoais e do veículo.');
       return;
     }
 
-    if (!['motorcycle', 'car', 'bicycle'].includes(form.vehicleType)) {
-      Alert.alert('Erro', 'Tipo de veículo inválido. Use motorcycle, car ou bicycle.');
+    if (policy.cnh && !form.cnh.trim()) {
+      Alert.alert('Erro', 'CNH é obrigatória para esta modalidade.');
+      return;
+    }
+    if (policy.plate && !form.vehiclePlate.trim()) {
+      Alert.alert('Erro', 'Placa é obrigatória para esta modalidade.');
       return;
     }
 
-    if (!faceImage || !documents.cnhImage || !documents.vehicleDocument || !documents.insurance) {
+    if (policy.selfie && !faceImage) {
+      Alert.alert('Erro', 'Selfie é obrigatória.');
+      return;
+    }
+    if (policy.cnh && !documents.cnhImage) {
+      Alert.alert('Erro', 'Envio da CNH é obrigatório para esta modalidade.');
+      return;
+    }
+    if (policy.vehicleDocument && !documents.vehicleDocument) {
+      Alert.alert('Erro', 'Documento do veículo é obrigatório para esta modalidade.');
+      return;
+    }
+    // Build 1318 preservation: legacy modalities require insurance; electric remains optional (M286).
+    if (isRegistrationInsuranceRequired(form.vehicleType) && !documents.insurance) {
       Alert.alert('Erro', 'Por favor, complete todos os documentos necessários.');
       return;
+    }
+
+    let electricBicycleTechnicalDeclaration: ElectricBicycleTechnicalDeclaration | undefined;
+    if (form.vehicleType === 'electric_bicycle') {
+      const power = Number(techDecl.auxiliaryMotorNominalPowerWattsMax);
+      const assist = Number(techDecl.electricAssistSpeedLimitKmh);
+      const walk = techDecl.walkAssistEnabled
+        ? Number(techDecl.walkAssistModeMaxKmh)
+        : undefined;
+      electricBicycleTechnicalDeclaration = {
+        twoWheels: techDecl.twoWheels,
+        auxiliaryMotorNominalPowerWattsMax: power,
+        pedalAssist: techDecl.pedalAssist,
+        electricAssistSpeedLimitKmh: assist,
+        noManualPropulsionThrottle: techDecl.noManualPropulsionThrottle,
+      };
+      if (walk !== undefined) {
+        electricBicycleTechnicalDeclaration.walkAssistModeMaxKmh = walk;
+      }
+      const techError = validateElectricBicycleTechnicalDeclaration(
+        electricBicycleTechnicalDeclaration
+      );
+      if (techError) {
+        Alert.alert('Erro', techError);
+        return;
+      }
     }
 
     try {
@@ -326,33 +531,49 @@ export default function DeliveryDriverRegistration() {
       const timestamp = Date.now();
       const basePath = `delivery_drivers/${userId}/${timestamp}`;
 
-      const [faceUrl, cnhUrl, vehicleDocUrl, insuranceUrl] = await Promise.all([
-        uploadFile(faceImage, `${basePath}/face.jpg`),
-        uploadFile(
-          documents.cnhImage.uri,
-          `${basePath}/cnh.${documents.cnhImage.name?.split('.').pop() || 'jpg'}`
-        ),
-        uploadFile(
-          documents.vehicleDocument.uri,
-          `${basePath}/vehicle_document.${documents.vehicleDocument.name?.split('.').pop() || 'jpg'}`
-        ),
-        uploadFile(
-          documents.insurance.uri,
-          `${basePath}/insurance.${documents.insurance.name?.split('.').pop() || 'jpg'}`
-        ),
-      ]);
+      if (!faceImage) {
+        Alert.alert('Erro', 'Selfie é obrigatória.');
+        return;
+      }
+
+      const faceUrl = await uploadFile(faceImage, `${basePath}/face.jpg`);
+      const cnhUrl = documents.cnhImage
+        ? await uploadFile(
+            documents.cnhImage.uri,
+            `${basePath}/cnh.${documents.cnhImage.name?.split('.').pop() || 'jpg'}`
+          )
+        : '';
+      const vehicleDocUrl = documents.vehicleDocument
+        ? await uploadFile(
+            documents.vehicleDocument.uri,
+            `${basePath}/vehicle_document.${documents.vehicleDocument.name?.split('.').pop() || 'jpg'}`
+          )
+        : '';
+      const insuranceUrl = documents.insurance
+        ? await uploadFile(
+            documents.insurance.uri,
+            `${basePath}/insurance.${documents.insurance.name?.split('.').pop() || 'jpg'}`
+          )
+        : '';
 
       const driverService = new DeliveryDriverService();
       const existing = await driverService.getDriverByUserId(userId);
 
+      const formSnapshot: DriverRegistrationFormSnapshot = {
+        ...form,
+        cnh: policy.cnh ? form.cnh : '',
+        vehiclePlate: policy.plate ? form.vehiclePlate : '',
+        electricBicycleTechnicalDeclaration,
+      };
+
       const writePlan = buildDriverRegistrationWritePlan(
         userId,
-        form,
+        formSnapshot,
         {
           faceUrl,
           cnhUrl,
           vehicleDocUrl,
-          insuranceUrl,
+          insuranceUrl: insuranceUrl || existing?.documents?.insurance || '',
         },
         existing
           ? {
@@ -398,6 +619,11 @@ export default function DeliveryDriverRegistration() {
     tracking: true,
   };
 
+  const activePolicy =
+    getCourierDocumentPolicy(form.vehicleType) ||
+    getCourierDocumentPolicy('motorcycle');
+  const isElectricBicycle = form.vehicleType === 'electric_bicycle';
+
   return (
     <ScrollView style={styles.container}>
       <Text style={styles.title}>Cadastro de Entregador</Text>
@@ -429,22 +655,25 @@ export default function DeliveryDriverRegistration() {
         value={form.cpf}
         onChangeText={cpf => setForm(prev => ({ ...prev, cpf }))}
       />
+      {activePolicy?.cnh ? (
+        <TextInput
+          style={styles.input}
+          placeholder="CNH"
+          value={form.cnh}
+          onChangeText={cnh => setForm(prev => ({ ...prev, cnh }))}
+        />
+      ) : null}
       <TextInput
         style={styles.input}
-        placeholder="CNH"
-        value={form.cnh}
-        onChangeText={cnh => setForm(prev => ({ ...prev, cnh }))}
-      />
-      <TextInput
-        style={styles.input}
-        placeholder="Tipo de veículo (motorcycle, car, bicycle)"
+        placeholder="Tipo de veículo (motorcycle, car, bicycle, electric_bicycle)"
         value={form.vehicleType}
         onChangeText={vehicleType =>
           setForm(prev => ({
             ...prev,
-            vehicleType: vehicleType as 'car' | 'bicycle' | 'motorcycle',
+            vehicleType: vehicleType as RegistrationVehicleType,
           }))
         }
+        autoCapitalize="none"
       />
       <TextInput
         style={styles.input}
@@ -465,18 +694,112 @@ export default function DeliveryDriverRegistration() {
         onChangeText={vehicleYear => setForm(prev => ({ ...prev, vehicleYear }))}
         keyboardType="numeric"
       />
-      <TextInput
-        style={styles.input}
-        placeholder="Placa do veículo"
-        value={form.vehiclePlate}
-        onChangeText={vehiclePlate => setForm(prev => ({ ...prev, vehiclePlate }))}
-      />
+      {activePolicy?.plate ? (
+        <TextInput
+          style={styles.input}
+          placeholder="Placa do veículo"
+          value={form.vehiclePlate}
+          onChangeText={vehiclePlate => setForm(prev => ({ ...prev, vehiclePlate }))}
+          autoCapitalize="characters"
+        />
+      ) : null}
       <TextInput
         style={styles.input}
         placeholder="Cor do veículo"
         value={form.vehicleColor}
         onChangeText={vehicleColor => setForm(prev => ({ ...prev, vehicleColor }))}
       />
+
+      {isElectricBicycle ? (
+        <View>
+          <Text style={styles.sectionTitle}>
+            Declaração técnica (bicicleta elétrica — CONTRAN 996/2023)
+          </Text>
+          <Text style={styles.hint}>
+            Declaração do entregador para análise administrativa. Não constitui certificação
+            oficial nem aprovação automática.
+          </Text>
+          <TouchableOpacity
+            style={styles.documentButton}
+            onPress={() =>
+              setTechDecl(prev => ({ ...prev, twoWheels: !prev.twoWheels }))
+            }
+          >
+            <Text style={styles.buttonText}>
+              {techDecl.twoWheels ? '✓ Duas rodas' : 'Duas rodas (obrigatório)'}
+            </Text>
+          </TouchableOpacity>
+          <TextInput
+            style={styles.input}
+            placeholder="Potência nominal do motor auxiliar (W, máx. 1000)"
+            value={techDecl.auxiliaryMotorNominalPowerWattsMax}
+            onChangeText={auxiliaryMotorNominalPowerWattsMax =>
+              setTechDecl(prev => ({ ...prev, auxiliaryMotorNominalPowerWattsMax }))
+            }
+            keyboardType="numeric"
+          />
+          <TouchableOpacity
+            style={styles.documentButton}
+            onPress={() =>
+              setTechDecl(prev => ({ ...prev, pedalAssist: !prev.pedalAssist }))
+            }
+          >
+            <Text style={styles.buttonText}>
+              {techDecl.pedalAssist ? '✓ Pedal assistido' : 'Pedal assistido (obrigatório)'}
+            </Text>
+          </TouchableOpacity>
+          <TextInput
+            style={styles.input}
+            placeholder="Assistência elétrica máx. (km/h, máx. 32)"
+            value={techDecl.electricAssistSpeedLimitKmh}
+            onChangeText={electricAssistSpeedLimitKmh =>
+              setTechDecl(prev => ({ ...prev, electricAssistSpeedLimitKmh }))
+            }
+            keyboardType="numeric"
+          />
+          <TouchableOpacity
+            style={styles.documentButton}
+            onPress={() =>
+              setTechDecl(prev => ({
+                ...prev,
+                noManualPropulsionThrottle: !prev.noManualPropulsionThrottle,
+              }))
+            }
+          >
+            <Text style={styles.buttonText}>
+              {techDecl.noManualPropulsionThrottle
+                ? '✓ Sem acelerador manual de propulsão'
+                : 'Confirmar ausência de acelerador manual'}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.documentButton}
+            onPress={() =>
+              setTechDecl(prev => ({
+                ...prev,
+                walkAssistEnabled: !prev.walkAssistEnabled,
+              }))
+            }
+          >
+            <Text style={styles.buttonText}>
+              {techDecl.walkAssistEnabled
+                ? '✓ Possui assistência a pé'
+                : 'Sem assistência a pé (opcional)'}
+            </Text>
+          </TouchableOpacity>
+          {techDecl.walkAssistEnabled ? (
+            <TextInput
+              style={styles.input}
+              placeholder="Assistência a pé máx. (km/h, máx. 6)"
+              value={techDecl.walkAssistModeMaxKmh}
+              onChangeText={walkAssistModeMaxKmh =>
+                setTechDecl(prev => ({ ...prev, walkAssistModeMaxKmh }))
+              }
+              keyboardType="numeric"
+            />
+          ) : null}
+        </View>
+      ) : null}
 
       {Platform.OS !== 'web' && isCameraActive ? (
         <CameraView
@@ -507,25 +830,44 @@ export default function DeliveryDriverRegistration() {
 
       <View style={styles.documentSection}>
         <Text style={styles.sectionTitle}>Documentos Necessários:</Text>
-
-        <TouchableOpacity style={styles.documentButton} onPress={() => pickDocument('cnhImage')}>
-          <Text style={styles.buttonText}>
-            {documents.cnhImage ? '✓ CNH Enviada' : 'Enviar CNH'}
+        {isElectricBicycle ? (
+          <Text style={styles.hint}>
+            Para bicicleta elétrica: CPF e selfie obrigatórios; CNH, placa e documento veicular não
+            aplicáveis; seguro opcional. Classificação administrativa é obrigatória após o cadastro.
           </Text>
-        </TouchableOpacity>
+        ) : null}
 
-        <TouchableOpacity style={styles.documentButton} onPress={() => pickDocument('vehicleDocument')}>
-          <Text style={styles.buttonText}>
-            {documents.vehicleDocument ? '✓ Documento do Veículo Enviado' : 'Enviar Documento do Veículo'}
-          </Text>
-        </TouchableOpacity>
+        {activePolicy?.cnh ? (
+          <TouchableOpacity style={styles.documentButton} onPress={() => pickDocument('cnhImage')}>
+            <Text style={styles.buttonText}>
+              {documents.cnhImage ? '✓ CNH Enviada' : 'Enviar CNH'}
+            </Text>
+          </TouchableOpacity>
+        ) : null}
+
+        {activePolicy?.vehicleDocument ? (
+          <TouchableOpacity
+            style={styles.documentButton}
+            onPress={() => pickDocument('vehicleDocument')}
+          >
+            <Text style={styles.buttonText}>
+              {documents.vehicleDocument
+                ? '✓ Documento do Veículo Enviado'
+                : 'Enviar Documento do Veículo'}
+            </Text>
+          </TouchableOpacity>
+        ) : null}
 
         <TouchableOpacity
           style={styles.documentButton}
           onPress={() => pickDocument('insurance')}
         >
           <Text style={styles.buttonText}>
-            {documents.insurance ? '✓ Seguro Enviado' : 'Enviar Seguro'}
+            {documents.insurance
+            ? '✓ Seguro Enviado'
+            : form.vehicleType === 'electric_bicycle'
+              ? 'Enviar Seguro (opcional)'
+              : 'Enviar Seguro'}
           </Text>
         </TouchableOpacity>
       </View>
@@ -596,6 +938,12 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: 'bold',
     marginBottom: 10,
+  },
+  hint: {
+    fontSize: 13,
+    color: '#555',
+    marginBottom: 12,
+    lineHeight: 18,
   },
   documentButton: {
     backgroundColor: '#ff69b4',

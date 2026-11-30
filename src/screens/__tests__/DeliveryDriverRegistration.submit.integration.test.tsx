@@ -187,7 +187,7 @@ async function fillFormAndDocs(
   fireEvent.changeText(getByPlaceholderText('CPF'), FORM.cpf);
   fireEvent.changeText(getByPlaceholderText('CNH'), FORM.cnh);
   fireEvent.changeText(
-    getByPlaceholderText('Tipo de veículo (motorcycle, car, bicycle)'),
+    getByPlaceholderText('Tipo de veículo (motorcycle, car, bicycle, electric_bicycle)'),
     FORM.vehicleType
   );
   fireEvent.changeText(getByPlaceholderText('Marca do veículo'), FORM.vehicleBrand);
