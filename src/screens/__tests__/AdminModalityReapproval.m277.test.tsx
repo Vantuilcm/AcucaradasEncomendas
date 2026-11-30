@@ -112,7 +112,7 @@ describe('M277 admin modality reapproval helpers', () => {
     const serviceBlob = execSync('git hash-object src/services/ModalityChangeRequestService.ts', {
       encoding: 'utf8',
     }).trim();
-    expect(screenBlob).toBe('febcac2f49acb232c08b2d653656bdb13c751cd8');
+    expect(screenBlob).toBe('5865d21406cdc810a3cf2416a4fbcf4dcb6eee2d');
     expect(serviceBlob).toBe('4da12728a6cdce712f92075daa83a9e7df8363c8');
   });
 

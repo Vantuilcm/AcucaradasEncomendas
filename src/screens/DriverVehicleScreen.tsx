@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  Image,
+  Linking,
   ScrollView,
   StyleSheet,
   View,
@@ -8,9 +10,22 @@ import {
 import { ActivityIndicator, Button, Text, TextInput } from 'react-native-paper';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
+import * as ImagePicker from 'expo-image-picker';
 import { useAuth } from '../contexts/AuthContext';
 import { DeliveryDriverService } from '../services/DeliveryDriverService';
+import {
+  ModalityChangeRequest,
+  RequestModalityType,
+  RequestedDocumentRefs,
+  RequestedVehicle,
+  SecureDocumentReadResult,
+  isEnabledRequestModality,
+  modalityChangeRequestService,
+  refsCompleteForSubmit,
+  requiredDocumentKeysForModality,
+} from '../services/ModalityChangeRequestService';
 import { DeliveryDriver } from '../types/DeliveryDriver';
+import { getCourierDocumentPolicy } from '../utils/courierDocumentPolicy';
 import { UserUtils } from '../utils/UserUtils';
 
 export type VehicleType = 'motorcycle' | 'car' | 'bicycle';
@@ -118,6 +133,28 @@ export const assertDriverOwnership = (
   return { ok: true, driver };
 };
 
+/** Previously approved courier: not initial pending registration (D27). */
+export function isPreviouslyApprovedCourierStatus(status: unknown): boolean {
+  return status === 'active' || status === 'inactive' || status === 'blocked';
+}
+
+export function shouldUseModalityChangeRequest(params: {
+  driverStatus: string | null | undefined;
+  operationalType: string | null | undefined;
+  selectedType: string | null | undefined;
+}): boolean {
+  if (!isPreviouslyApprovedCourierStatus(params.driverStatus)) {
+    return false;
+  }
+  const selected = (params.selectedType || '').trim();
+  const operational = (params.operationalType || '').trim();
+  if (!selected || !operational || selected === operational) {
+    return false;
+  }
+  // Only enabled product modalities enter the request flow (no foot / electric_bicycle).
+  return isEnabledRequestModality(selected);
+}
+
 type DriverVehicleServicePort = {
   getDriverByUserId: (userId: string) => Promise<DeliveryDriver | null>;
   updateDriver: (driverId: string, updates: VehicleOnlyPayload) => Promise<void>;
@@ -129,6 +166,8 @@ export type LoadDriverVehicleResult =
       authUserId: string;
       driverId: string;
       form: VehicleFormState;
+      driverStatus: DeliveryDriver['status'];
+      operationalType: string;
     }
   | { ok: false; message: string };
 
@@ -156,6 +195,8 @@ export async function loadDriverVehicleForEdit(
     authUserId,
     driverId: ownership.driver.id,
     form,
+    driverStatus: ownership.driver.status,
+    operationalType: String(ownership.driver.vehicle.type ?? ''),
   };
 }
 
@@ -170,8 +211,20 @@ export async function saveVehicleOnlyUpdate(params: {
   vehicleReady: boolean;
   form: VehicleFormState;
   service: DriverVehicleServicePort;
+  /** When set with non-pending status, blocks vehicle.type change (use request flow). */
+  operationalType?: string | null;
+  driverStatus?: string | null;
 }): Promise<SaveVehicleOnlyResult> {
-  const { authUserId, boundUserId, boundDriverId, vehicleReady, form, service } = params;
+  const {
+    authUserId,
+    boundUserId,
+    boundDriverId,
+    vehicleReady,
+    form,
+    service,
+    operationalType,
+    driverStatus,
+  } = params;
 
   if (!authUserId) {
     return { ok: false, message: 'Usuário não autenticado.' };
@@ -186,6 +239,20 @@ export async function saveVehicleOnlyUpdate(params: {
   const validation = validateVehicleForm(form);
   if (!validation.ok) {
     return { ok: false, message: validation.message };
+  }
+
+  if (
+    shouldUseModalityChangeRequest({
+      driverStatus,
+      operationalType,
+      selectedType: validation.payload.vehicle.type,
+    })
+  ) {
+    return {
+      ok: false,
+      message:
+        'Para alterar a modalidade, use a solicitação de mudança. A modalidade aprovada não é alterada aqui.',
+    };
   }
 
   const fresh = await service.getDriverByUserId(authUserId);
@@ -209,19 +276,62 @@ export async function saveVehicleOnlyUpdate(params: {
   }
 }
 
+function formToRequestedVehicle(form: VehicleFormState): RequestedVehicle | null {
+  const validation = validateVehicleForm(form);
+  if (!validation.ok || !isEnabledRequestModality(validation.payload.vehicle.type)) {
+    return null;
+  }
+  return validation.payload.vehicle as RequestedVehicle;
+}
+
+async function writeEphemeralPdfAndOpen(base64: string): Promise<string> {
+  const FileSystem = require('expo-file-system');
+  const path = `${FileSystem.cacheDirectory}modality_secure_${Date.now()}.pdf`;
+  await FileSystem.writeAsStringAsync(path, base64, {
+    encoding: FileSystem.EncodingType.Base64,
+  });
+  await Linking.openURL(path.startsWith('file://') ? path : `file://${path}`);
+  return path;
+}
+
 export const DriverVehicleScreen = () => {
   const { user } = useAuth();
   const navigation = useNavigation();
   const driverService = useMemo(() => new DeliveryDriverService(), []);
+  const requestService = useMemo(() => modalityChangeRequestService, []);
   const authUserId = UserUtils.getUserId(user) || null;
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [requestBusy, setRequestBusy] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [boundUserId, setBoundUserId] = useState<string | null>(null);
   const [boundDriverId, setBoundDriverId] = useState<string | null>(null);
   const [form, setForm] = useState<VehicleFormState>(emptyVehicleForm());
   const [vehicleReady, setVehicleReady] = useState(false);
+  const [driverStatus, setDriverStatus] = useState<DeliveryDriver['status'] | null>(null);
+  const [operationalType, setOperationalType] = useState<string>('');
+  const [activeRequest, setActiveRequest] = useState<ModalityChangeRequest | null>(null);
+  const [draftRefs, setDraftRefs] = useState<RequestedDocumentRefs>({});
+  const [viewer, setViewer] = useState<SecureDocumentReadResult | null>(null);
+  const [viewerBusy, setViewerBusy] = useState(false);
+  const tempPdfPathRef = useRef<string | null>(null);
+  const mountedAuthRef = useRef<string | null>(null);
+  const submitLockRef = useRef(false);
+
+  const clearViewerResources = useCallback(async () => {
+    setViewer(null);
+    const path = tempPdfPathRef.current;
+    tempPdfPathRef.current = null;
+    if (path) {
+      try {
+        const FileSystem = require('expo-file-system');
+        await FileSystem.deleteAsync(path, { idempotent: true });
+      } catch {
+        /* best-effort */
+      }
+    }
+  }, []);
 
   const loadVehicle = useCallback(async () => {
     setLoading(true);
@@ -230,6 +340,11 @@ export const DriverVehicleScreen = () => {
     setBoundUserId(null);
     setBoundDriverId(null);
     setForm(emptyVehicleForm());
+    setDriverStatus(null);
+    setOperationalType('');
+    setActiveRequest(null);
+    setDraftRefs({});
+    await clearViewerResources();
 
     try {
       const result = await loadDriverVehicleForEdit(authUserId || undefined, driverService);
@@ -240,17 +355,44 @@ export const DriverVehicleScreen = () => {
       setBoundUserId(result.authUserId);
       setBoundDriverId(result.driverId);
       setForm(result.form);
+      setDriverStatus(result.driverStatus);
+      setOperationalType(result.operationalType);
       setVehicleReady(true);
+      mountedAuthRef.current = result.authUserId;
+
+      const open = await requestService.listOpenRequestsForUser(result.authUserId);
+      const preferred =
+        open.find((r) => r.status === 'submitted' || r.status === 'in_review') ||
+        open.find((r) => r.status === 'draft') ||
+        null;
+      setActiveRequest(preferred);
+      setDraftRefs(preferred?.requestedDocumentRefs || {});
     } catch {
       setLoadError('Não foi possível carregar os dados do veículo.');
     } finally {
       setLoading(false);
     }
-  }, [authUserId, driverService]);
+  }, [authUserId, clearViewerResources, driverService, requestService]);
 
   useEffect(() => {
     void loadVehicle();
-  }, [loadVehicle]);
+    return () => {
+      void clearViewerResources();
+    };
+  }, [loadVehicle, clearViewerResources]);
+
+  useEffect(() => {
+    if (authUserId && mountedAuthRef.current && authUserId !== mountedAuthRef.current) {
+      void clearViewerResources();
+      void loadVehicle();
+    }
+  }, [authUserId, clearViewerResources, loadVehicle]);
+
+  const modalityChangeMode = shouldUseModalityChangeRequest({
+    driverStatus,
+    operationalType,
+    selectedType: form.type,
+  });
 
   const handleSave = async () => {
     setSaving(true);
@@ -262,6 +404,8 @@ export const DriverVehicleScreen = () => {
         vehicleReady,
         form,
         service: driverService,
+        operationalType,
+        driverStatus,
       });
 
       if (!result.ok) {
@@ -276,6 +420,176 @@ export const DriverVehicleScreen = () => {
       setSaving(false);
     }
   };
+
+  const ensureDraftRequest = async (): Promise<ModalityChangeRequest> => {
+    if (!authUserId || !boundDriverId) {
+      throw new Error('Sessão inválida.');
+    }
+    if (!isEnabledRequestModality(form.type.trim())) {
+      throw new Error('Selecione motorcycle, car ou bicycle.');
+    }
+    if (form.type.trim() === 'electric_bicycle') {
+      throw new Error('Bicicleta elétrica não está disponível nesta solicitação.');
+    }
+    const vehicle = formToRequestedVehicle(form);
+    if (!vehicle) {
+      throw new Error('Preencha todos os dados do veículo solicitado.');
+    }
+    if (!isEnabledRequestModality(operationalType)) {
+      throw new Error('Modalidade operacional aprovada indisponível.');
+    }
+
+    if (activeRequest?.status === 'draft') {
+      return activeRequest;
+    }
+    if (activeRequest && (activeRequest.status === 'submitted' || activeRequest.status === 'in_review')) {
+      throw new Error('Já existe uma solicitação em análise.');
+    }
+
+    const created = await requestService.createDraft({
+      userId: authUserId,
+      driverId: boundDriverId,
+      requestedModality: form.type.trim() as RequestModalityType,
+      requestedVehicle: vehicle,
+      previousModality: operationalType as RequestModalityType,
+    });
+    setActiveRequest(created);
+    setDraftRefs({});
+    return created;
+  };
+
+  const pickAndUpload = async (docKey: 'cnhImage' | 'vehicleDocument' | 'insurance') => {
+    if (!authUserId) return;
+    setRequestBusy(true);
+    try {
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert('Permissão', 'Autorize o acesso às imagens para enviar o documento.');
+        return;
+      }
+      const picked = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        quality: 0.85,
+      });
+      if (picked.canceled || !picked.assets?.[0]?.uri) {
+        return;
+      }
+      const draft = await ensureDraftRequest();
+      const vehicle = formToRequestedVehicle(form);
+      if (!vehicle) {
+        throw new Error('Preencha o veículo solicitado antes do upload.');
+      }
+      const entry = await requestService.uploadDraftDocument({
+        userId: authUserId,
+        requestId: draft.id,
+        docKey,
+        requestVersion: draft.requestVersion,
+        localUri: picked.assets[0].uri,
+        contentType: picked.assets[0].mimeType || 'image/jpeg',
+      });
+      if (authUserId !== mountedAuthRef.current) {
+        return;
+      }
+      const nextRefs = { ...draftRefs, [docKey]: entry };
+      await requestService.updateDraftVehicleAndRefs({
+        requestId: draft.id,
+        requestedModality: vehicle.type,
+        requestedVehicle: vehicle,
+        requestedDocumentRefs: nextRefs,
+        expectedVersion: draft.requestVersion,
+      });
+      const refreshed = await requestService.getRequest(draft.id);
+      setActiveRequest(refreshed);
+      setDraftRefs(refreshed?.requestedDocumentRefs || nextRefs);
+      Alert.alert('Documento', 'Arquivo enviado para a solicitação.');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Falha no upload.';
+      Alert.alert('Erro', message);
+    } finally {
+      setRequestBusy(false);
+    }
+  };
+
+  const handleSubmitRequest = async () => {
+    if (submitLockRef.current || requestBusy) return;
+    submitLockRef.current = true;
+    setRequestBusy(true);
+    try {
+      if (!isEnabledRequestModality(operationalType)) {
+        throw new Error('Modalidade operacional inválida.');
+      }
+      const draft = activeRequest?.status === 'draft' ? activeRequest : await ensureDraftRequest();
+      const vehicle = formToRequestedVehicle(form);
+      if (!vehicle) {
+        throw new Error('Preencha o veículo solicitado.');
+      }
+      const refs = draft.requestedDocumentRefs || draftRefs;
+      const complete = refsCompleteForSubmit(vehicle.type, refs);
+      if (!complete.ok) {
+        throw new Error(complete.message);
+      }
+      await requestService.updateDraftVehicleAndRefs({
+        requestId: draft.id,
+        requestedModality: vehicle.type,
+        requestedVehicle: vehicle,
+        requestedDocumentRefs: refs,
+        expectedVersion: draft.requestVersion,
+      });
+      await requestService.submitDraft({
+        requestId: draft.id,
+        previousModality: operationalType as RequestModalityType,
+        expectedVersion: draft.requestVersion,
+      });
+      const refreshed = await requestService.getRequest(draft.id);
+      setActiveRequest(refreshed);
+      setDraftRefs(refreshed?.requestedDocumentRefs || refs);
+      // Restore form type display to approved operational modality (do not claim requested as operational).
+      setForm((prev) => ({ ...prev, type: operationalType }));
+      Alert.alert('Solicitação enviada', 'Aguardando análise administrativa. Você continua na modalidade aprovada.');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Não foi possível enviar a solicitação.';
+      Alert.alert('Erro', message);
+    } finally {
+      setRequestBusy(false);
+      submitLockRef.current = false;
+    }
+  };
+
+  const handleViewSecureDoc = async (docKey: 'cnhImage' | 'vehicleDocument' | 'insurance') => {
+    if (!activeRequest) return;
+    const version = activeRequest.requestVersion;
+    setViewerBusy(true);
+    try {
+      await clearViewerResources();
+      const data = await requestService.readSecureDocument({
+        requestId: activeRequest.id,
+        docKey,
+        analyzedVersion: version,
+      });
+      if (authUserId !== mountedAuthRef.current) {
+        return;
+      }
+      if (data.contentType === 'application/pdf') {
+        const path = await writeEphemeralPdfAndOpen(data.contentBase64);
+        tempPdfPathRef.current = path;
+        setViewer(data);
+      } else if (data.contentType.startsWith('image/')) {
+        setViewer(data);
+      } else {
+        Alert.alert('Formato', 'Tipo de documento não suportado para visualização.');
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Falha na leitura segura.';
+      Alert.alert('Documento indisponível', message);
+    } finally {
+      setViewerBusy(false);
+    }
+  };
+
+  const policy = getCourierDocumentPolicy(
+    modalityChangeMode ? form.type.trim() : operationalType
+  );
+  const insuranceOptional = policy ? !policy.insurance : true;
 
   if (loading) {
     return (
@@ -307,14 +621,32 @@ export const DriverVehicleScreen = () => {
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Text style={styles.title}>Meu Veículo</Text>
         <Text style={styles.subtitle}>
-          Edite apenas os dados do veículo. Documentos e demais dados do cadastro não são alterados.
+          Modalidade atualmente aprovada: {operationalType || '—'}. A modalidade solicitada não
+          altera a operação até a aprovação administrativa.
         </Text>
+
+        <Text style={styles.sectionLabel} testID="approved-modality-label">
+          MODALIDADE ATUALMENTE APROVADA: {operationalType || '—'}
+        </Text>
+        {activeRequest ? (
+          <Text style={styles.sectionLabel} testID="request-status-label">
+            ESTADO DA SOLICITAÇÃO: {activeRequest.status}
+            {activeRequest.requestedModality
+              ? ` · solicitada: ${activeRequest.requestedModality}`
+              : ''}
+          </Text>
+        ) : null}
+        {activeRequest?.status === 'rejected' && activeRequest.rejectionReason ? (
+          <Text style={styles.errorText} testID="rejection-reason">
+            Motivo da rejeição: {activeRequest.rejectionReason}
+          </Text>
+        ) : null}
 
         <TextInput
           mode="outlined"
           label="Tipo (motorcycle, car, bicycle)"
           value={form.type}
-          onChangeText={type => setForm(prev => ({ ...prev, type }))}
+          onChangeText={(type) => setForm((prev) => ({ ...prev, type }))}
           style={styles.input}
           autoCapitalize="none"
           testID="vehicle-type"
@@ -323,7 +655,7 @@ export const DriverVehicleScreen = () => {
           mode="outlined"
           label="Marca"
           value={form.brand}
-          onChangeText={brand => setForm(prev => ({ ...prev, brand }))}
+          onChangeText={(brand) => setForm((prev) => ({ ...prev, brand }))}
           style={styles.input}
           testID="vehicle-brand"
         />
@@ -331,7 +663,7 @@ export const DriverVehicleScreen = () => {
           mode="outlined"
           label="Modelo"
           value={form.model}
-          onChangeText={model => setForm(prev => ({ ...prev, model }))}
+          onChangeText={(model) => setForm((prev) => ({ ...prev, model }))}
           style={styles.input}
           testID="vehicle-model"
         />
@@ -339,7 +671,7 @@ export const DriverVehicleScreen = () => {
           mode="outlined"
           label="Ano"
           value={form.year}
-          onChangeText={year => setForm(prev => ({ ...prev, year }))}
+          onChangeText={(year) => setForm((prev) => ({ ...prev, year }))}
           style={styles.input}
           keyboardType="numeric"
           testID="vehicle-year"
@@ -348,7 +680,7 @@ export const DriverVehicleScreen = () => {
           mode="outlined"
           label="Placa"
           value={form.plate}
-          onChangeText={plate => setForm(prev => ({ ...prev, plate }))}
+          onChangeText={(plate) => setForm((prev) => ({ ...prev, plate }))}
           style={styles.input}
           autoCapitalize="characters"
           testID="vehicle-plate"
@@ -357,22 +689,114 @@ export const DriverVehicleScreen = () => {
           mode="outlined"
           label="Cor"
           value={form.color}
-          onChangeText={color => setForm(prev => ({ ...prev, color }))}
+          onChangeText={(color) => setForm((prev) => ({ ...prev, color }))}
           style={styles.input}
           testID="vehicle-color"
         />
 
+        {!modalityChangeMode ? (
+          <Button
+            mode="contained"
+            onPress={() => void handleSave()}
+            loading={saving}
+            disabled={saving || requestBusy}
+            style={styles.saveBtn}
+            testID="vehicle-save"
+          >
+            Salvar veículo
+          </Button>
+        ) : (
+          <View style={styles.requestBox} testID="modality-request-panel">
+            <Text style={styles.sectionLabel}>MODALIDADE SOLICITADA: {form.type.trim()}</Text>
+            <Text style={styles.hint}>
+              Documentos exigidos pela política atual
+              {insuranceOptional ? ' (seguro opcional)' : ''}. Upload ocorre somente após criar o
+              rascunho da solicitação.
+            </Text>
+            {requiredDocumentKeysForModality(form.type.trim() as RequestModalityType).map((key) => (
+              <Button
+                key={key}
+                mode="outlined"
+                disabled={requestBusy || activeRequest?.status === 'submitted' || activeRequest?.status === 'in_review'}
+                onPress={() => void pickAndUpload(key)}
+                style={styles.requestBtn}
+                testID={`upload-${key}`}
+              >
+                Enviar {key}
+                {draftRefs[key]?.contentGeneration ? ' ✓' : ''}
+              </Button>
+            ))}
+            <Button
+              mode="outlined"
+              disabled={requestBusy || activeRequest?.status === 'submitted' || activeRequest?.status === 'in_review'}
+              onPress={() => void pickAndUpload('insurance')}
+              style={styles.requestBtn}
+              testID="upload-insurance"
+            >
+              Enviar seguro (opcional)
+              {draftRefs.insurance?.contentGeneration ? ' ✓' : ''}
+            </Button>
+            <Button
+              mode="contained"
+              loading={requestBusy}
+              disabled={requestBusy || activeRequest?.status === 'submitted' || activeRequest?.status === 'in_review'}
+              onPress={() => void handleSubmitRequest()}
+              style={styles.saveBtn}
+              testID="submit-modality-request"
+            >
+              Solicitar mudança de modalidade
+            </Button>
+          </View>
+        )}
+
+        {activeRequest &&
+        (activeRequest.status === 'draft' ||
+          activeRequest.status === 'submitted' ||
+          activeRequest.status === 'in_review' ||
+          activeRequest.status === 'approved' ||
+          activeRequest.status === 'rejected') ? (
+          <View style={styles.requestBox}>
+            <Text style={styles.sectionLabel}>Documentos da solicitação</Text>
+            {(['cnhImage', 'vehicleDocument', 'insurance'] as const).map((key) => {
+              const hasRef = !!(activeRequest.requestedDocumentRefs || draftRefs)[key];
+              if (!hasRef) return null;
+              return (
+                <Button
+                  key={`view-${key}`}
+                  mode="text"
+                  loading={viewerBusy}
+                  disabled={viewerBusy}
+                  onPress={() => void handleViewSecureDoc(key)}
+                  testID={`view-secure-${key}`}
+                >
+                  Visualizar {key} (leitura segura)
+                </Button>
+              );
+            })}
+          </View>
+        ) : null}
+
+        {viewer && viewer.contentType.startsWith('image/') ? (
+          <View style={styles.viewerBox} testID="secure-image-viewer">
+            <Image
+              source={{ uri: `data:${viewer.contentType};base64,${viewer.contentBase64}` }}
+              style={styles.preview}
+              resizeMode="contain"
+            />
+            <Button mode="text" onPress={() => void clearViewerResources()}>
+              Fechar visualização
+            </Button>
+          </View>
+        ) : null}
+
         <Button
-          mode="contained"
-          onPress={() => void handleSave()}
-          loading={saving}
-          disabled={saving}
-          style={styles.saveBtn}
-          testID="vehicle-save"
+          mode="text"
+          onPress={() => {
+            void clearViewerResources();
+            navigation.goBack();
+          }}
+          disabled={saving || requestBusy}
         >
-          Salvar veículo
-        </Button>
-        <Button mode="text" onPress={() => navigation.goBack()} disabled={saving}>
           Voltar ao perfil
         </Button>
       </ScrollView>
@@ -391,10 +815,27 @@ const styles = StyleSheet.create({
     backgroundColor: '#f8f9fa',
   },
   title: { fontSize: 22, fontWeight: '700', color: '#333', marginBottom: 8 },
-  subtitle: { fontSize: 14, color: '#666', marginBottom: 20, lineHeight: 20 },
+  subtitle: { fontSize: 14, color: '#666', marginBottom: 12, lineHeight: 20 },
+  sectionLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#333',
+    marginBottom: 8,
+    marginTop: 4,
+  },
   input: { marginBottom: 12, backgroundColor: '#fff' },
   saveBtn: { marginTop: 8, marginBottom: 8, borderRadius: 10 },
-  hint: { marginTop: 12, color: '#666' },
+  requestBtn: { marginBottom: 8 },
+  requestBox: {
+    marginTop: 8,
+    marginBottom: 12,
+    padding: 12,
+    backgroundColor: '#fff',
+    borderRadius: 8,
+  },
+  viewerBox: { marginVertical: 12, alignItems: 'center' },
+  preview: { width: '100%', height: 240, backgroundColor: '#eee' },
+  hint: { marginTop: 4, marginBottom: 8, color: '#666', fontSize: 13, lineHeight: 18 },
   errorText: { textAlign: 'center', color: '#C62828', marginBottom: 16, fontSize: 15 },
   retryBtn: { marginBottom: 8 },
 });
