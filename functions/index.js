@@ -2795,3 +2795,27 @@ exports.debugAuthContext = functions.https.onCall(async (data, context) => {
     timestamp: new Date().toISOString(),
   };
 });
+
+// M270 — atomic modality reapproval decision (Admin SDK). Minimal export only.
+const {
+  decideModalityChangeRequest: decideModalityChangeRequestFn,
+} = require('./modalityChangeDecision');
+exports.decideModalityChangeRequest = decideModalityChangeRequestFn;
+
+// M275 — generation-bound secure modality document read (Admin SDK). Minimal export only.
+const {
+  secureModalityDocumentRead: secureModalityDocumentReadFn,
+} = require('./modalityDocumentSecureRead');
+exports.secureModalityDocumentRead = secureModalityDocumentReadFn;
+
+// M285 — privileged electric_bicycle classification decision (Admin SDK). Minimal export only.
+const {
+  decideElectricBicycleClassification: decideElectricBicycleClassificationFn,
+} = require('./electricBicycleClassificationDecision');
+exports.decideElectricBicycleClassification = decideElectricBicycleClassificationFn;
+
+// M288 — generation-bound secure initial-registration selfie read (Admin SDK). Minimal export only.
+const {
+  secureInitialRegistrationDocumentRead: secureInitialRegistrationDocumentReadFn,
+} = require('./initialRegistrationDocumentRead');
+exports.secureInitialRegistrationDocumentRead = secureInitialRegistrationDocumentReadFn;
