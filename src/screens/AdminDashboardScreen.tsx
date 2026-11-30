@@ -7,8 +7,11 @@ import { useAuth } from '../contexts/AuthContext';
 import { LoadingState } from '../components/base/LoadingState';
 import { ErrorMessage } from '../components/ErrorMessage';
 import { useAppTheme } from '../components/ThemeProvider';
+import { AdminModalityReapprovalPanel } from '../components/admin/AdminModalityReapprovalPanel';
+import { usePermissions } from '../hooks/usePermissions';
 import { OrderService } from '../services/OrderService';
 import { DeliveryDriverService } from '../services/DeliveryDriverService';
+import { UserUtils } from '../utils/UserUtils';
 import { OrderWatchdogService } from '../services/OrderWatchdogService';
 import { SalesAutomationService } from '../services/SalesAutomationService';
 import { f } from '../config/firebase';
@@ -129,6 +132,8 @@ export function AdminDashboardScreen() {
   const styles = React.useMemo(() => createStyles(theme), [theme]);
   const navigation = useNavigation();
   const { user } = useAuth();
+  const { isAdmin } = usePermissions();
+  const authUserId = UserUtils.getUserId(user) || null;
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -435,6 +440,10 @@ export function AdminDashboardScreen() {
           </Text>
 
           <Divider style={styles.divider} />
+
+          {isAdmin ? (
+            <AdminModalityReapprovalPanel isAdmin={isAdmin} authUserId={authUserId} />
+          ) : null}
 
           <List.Item
             title="Produtos"
