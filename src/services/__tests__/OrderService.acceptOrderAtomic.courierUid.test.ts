@@ -1,6 +1,9 @@
 /**
  * G06_R3 — Original acceptOrderAtomic: flat deliveryDriverId = Auth UID only.
  * No financial fallback to delivery_drivers auto-id.
+ *
+ * M332: path-aware dual transaction.get mock (order + delivery_drivers) so G06
+ * assertions remain intact under M299 eligibility txn reads. Assertions unchanged.
  */
 
 jest.mock('../../config/firebase', () => ({
@@ -50,6 +53,7 @@ describe('OrderService.acceptOrderAtomic — G06_R3 courier UID flat contract', 
   let service: OrderService;
   let lastUpdatePayload: Record<string, unknown> | null;
   let orderData: Record<string, unknown>;
+  let driverDocData: Record<string, unknown>;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -60,6 +64,18 @@ describe('OrderService.acceptOrderAtomic — G06_R3 courier UID flat contract', 
       status: 'ready',
       isScheduledOrder: false,
     };
+    // Eligible conventional driver fixture for txn get(delivery_drivers/{id})
+    driverDocData = {
+      userId: AUTH_UID,
+      status: 'active',
+      vehicle: {
+        type: 'motorcycle',
+        brand: 'Honda',
+        model: 'CG',
+        year: 2020,
+        color: 'preta',
+      },
+    };
 
     (f.doc as jest.Mock).mockImplementation((collectionName: string, id: string) => ({
       path: `${collectionName}/${id}`,
@@ -69,10 +85,21 @@ describe('OrderService.acceptOrderAtomic — G06_R3 courier UID flat contract', 
 
     (f.runTransaction as jest.Mock).mockImplementation(async (fn: any) => {
       const transaction = {
-        get: jest.fn(async () => ({
-          exists: () => true,
-          data: () => orderData,
-        })),
+        get: jest.fn(async (ref: { collectionName?: string; path?: string }) => {
+          const isDriver =
+            ref.collectionName === 'delivery_drivers' ||
+            (typeof ref.path === 'string' && ref.path.startsWith('delivery_drivers/'));
+          if (isDriver) {
+            return {
+              exists: () => true,
+              data: () => driverDocData,
+            };
+          }
+          return {
+            exists: () => true,
+            data: () => orderData,
+          };
+        }),
         update: jest.fn((_ref: unknown, payload: Record<string, unknown>) => {
           lastUpdatePayload = payload;
         }),

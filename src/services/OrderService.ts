@@ -392,16 +392,68 @@ export class OrderService {
         throw new Error('DRIVER_USERID_REQUIRED');
       }
 
+      // M299: resolve authoritative delivery_drivers doc id (never assume UID == driverDocId).
+      const driverDocId =
+        typeof driverData?.id === 'string' ? driverData.id.trim() : '';
+      if (!driverDocId) {
+        throw new Error('DRIVER_DOC_ID_REQUIRED');
+      }
+
       const orderRef = f.doc(this.collectionName, orderId);
+      const driverRef = f.doc('delivery_drivers', driverDocId);
 
       const result = await f.runTransaction(async (transaction: any) => {
-        const orderDoc = await transaction.get(orderRef);
+        // Contended reads first: order + driver (serializes vs modality/ops-auth writes).
+        const [orderDoc, driverDoc] = await Promise.all([
+          transaction.get(orderRef),
+          transaction.get(driverRef),
+        ]);
 
         if (!orderDoc.exists()) {
           throw new Error('Pedido não encontrado.');
         }
+        if (!driverDoc.exists()) {
+          throw new Error('DRIVER_NOT_FOUND');
+        }
 
         const data = orderDoc.data();
+        const driver = driverDoc.data() || {};
+
+        if (driver.userId !== validatedUserId) {
+          throw new Error('DRIVER_OWNERSHIP_MISMATCH');
+        }
+        if (driver.status !== 'active') {
+          throw new Error('DRIVER_NOT_ELIGIBLE');
+        }
+
+        const vehicleType =
+          driver.vehicle && typeof driver.vehicle === 'object' ? driver.vehicle.type : null;
+        if (vehicleType === 'electric_bicycle') {
+          const marker = driver.electricBicycleOperationalAuthorization;
+          if (!marker || typeof marker !== 'object') {
+            throw new Error('DRIVER_ELECTRIC_UNAUTHORIZED');
+          }
+          if (marker.criteriaVersion !== 'CONTRAN_996_2023_COMMON_EBIKE_V1') {
+            throw new Error('DRIVER_ELECTRIC_UNAUTHORIZED');
+          }
+          if (
+            !marker.vehicleIdentity ||
+            marker.vehicleIdentity.type !== 'electric_bicycle' ||
+            marker.vehicleIdentity.brand !== driver.vehicle.brand ||
+            marker.vehicleIdentity.model !== driver.vehicle.model ||
+            marker.vehicleIdentity.year !== driver.vehicle.year ||
+            marker.vehicleIdentity.color !== driver.vehicle.color
+          ) {
+            throw new Error('DRIVER_ELECTRIC_UNAUTHORIZED');
+          }
+          if (
+            !driver.electricBicycleTechnicalDeclaration ||
+            JSON.stringify(driver.electricBicycleTechnicalDeclaration) !==
+              JSON.stringify(marker.boundTechnicalDeclaration)
+          ) {
+            throw new Error('DRIVER_ELECTRIC_UNAUTHORIZED');
+          }
+        }
 
         // VALIDAÇÃO DE CONCORRÊNCIA (AQUI É ONDE O SEGUNDO ENTREGADOR É BARRADO)
         if (data.deliveryDriver && data.deliveryDriver.id) {
@@ -446,6 +498,19 @@ export class OrderService {
         throw new Error(
           'Identidade do entregador incompleta (userId). Não é possível aceitar a entrega.'
         );
+      }
+      if (
+        error.message === 'DRIVER_DOC_ID_REQUIRED' ||
+        error.message === 'DRIVER_NOT_FOUND' ||
+        error.message === 'DRIVER_OWNERSHIP_MISMATCH' ||
+        error.message === 'DRIVER_NOT_ELIGIBLE' ||
+        error.message === 'DRIVER_ELECTRIC_UNAUTHORIZED'
+      ) {
+        loggingService.warn('[DELIVERY_TRANSACTION] Aceite bloqueado: elegibilidade do entregador', {
+          orderId,
+          code: error.message,
+        });
+        throw new Error('Entregador não elegível para aceitar esta entrega.');
       }
       
       loggingService.error('[DELIVERY_TRANSACTION] Falha na transação de aceite', { error, orderId });

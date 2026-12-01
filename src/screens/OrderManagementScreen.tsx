@@ -271,16 +271,19 @@ export function OrderManagementScreen() {
           return;
         }
 
-        // Atribuir entregador ao pedido antes de avançar
-        await orderService.updateOrder(orderId, {
-          deliveryDriver: {
-            id: driverData.id,
-            name: driverData.name,
-            phone: driverData.phone,
-            vehicle: driverData.vehicle.model,
-            plate: driverData.vehicle.plate
-          }
+        // M299: atomic claim via acceptOrderAtomic (txn get driver + order).
+        // Never use updateOrder to assign — bypasses eligibility serialization.
+        await orderService.acceptOrderAtomic(orderId, {
+          id: driverData.id,
+          userId: driverData.userId,
+          name: driverData.name,
+          phone: driverData.phone,
+          vehicle: driverData.vehicle.model,
+          plate: driverData.vehicle.plate,
         });
+        // acceptOrderAtomic already requires status==ready; advance to delivering next.
+        updateOrderStatus(orderId, 'delivering');
+        return;
       } catch (err) {
         console.error('Erro ao atribuir entregador:', err);
         Alert.alert('Erro', 'Não foi possível assumir a entrega');
