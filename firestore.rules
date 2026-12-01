@@ -293,6 +293,64 @@ service cloud.firestore {
       return courierClaimUnassignedOrderAllowed() || courierStatusUpdateAllowed();
     }
 
+    // M282: order assignment identity helpers (deliveryDriver.id | deliveryDriverId | courierId).
+    function orderDataIncludesDriverDocId(data, driverDocId) {
+      return driverDocId is string
+        && driverDocId.size() > 0
+        && (
+          (
+            'deliveryDriver' in data
+            && data.deliveryDriver is map
+            && 'id' in data.deliveryDriver
+            && data.deliveryDriver.id == driverDocId
+          )
+          || ('deliveryDriverId' in data && data.deliveryDriverId == driverDocId)
+          || ('courierId' in data && data.courierId == driverDocId)
+        );
+    }
+
+    function driverDocIsUnauthorizedElectricBicycle(driverDocId) {
+      return driverDocId is string
+        && driverDocId.size() > 0
+        && exists(/databases/$(database)/documents/delivery_drivers/$(driverDocId))
+        && deliveryDriverDataIsElectricBicycle(
+          get(/databases/$(database)/documents/delivery_drivers/$(driverDocId)).data
+        )
+        && !deliveryDriverHasValidElectricOperationalAuthorization(
+          get(/databases/$(database)/documents/delivery_drivers/$(driverDocId)).data
+        );
+    }
+
+    // M282/M299: deny admin client new/reassignment that newly introduces an unauthorized
+    // electric_bicycle delivery_drivers doc id. Authorized marker allows assignment.
+    function adminOrderIntroducesUnauthorizedElectricBicycleAssignment() {
+      return (
+        (
+          'deliveryDriver' in request.resource.data
+          && request.resource.data.deliveryDriver is map
+          && 'id' in request.resource.data.deliveryDriver
+          && request.resource.data.deliveryDriver.id is string
+          && request.resource.data.deliveryDriver.id.size() > 0
+          && !orderDataIncludesDriverDocId(resource.data, request.resource.data.deliveryDriver.id)
+          && driverDocIsUnauthorizedElectricBicycle(request.resource.data.deliveryDriver.id)
+        )
+        || (
+          'deliveryDriverId' in request.resource.data
+          && request.resource.data.deliveryDriverId is string
+          && request.resource.data.deliveryDriverId.size() > 0
+          && !orderDataIncludesDriverDocId(resource.data, request.resource.data.deliveryDriverId)
+          && driverDocIsUnauthorizedElectricBicycle(request.resource.data.deliveryDriverId)
+        )
+        || (
+          'courierId' in request.resource.data
+          && request.resource.data.courierId is string
+          && request.resource.data.courierId.size() > 0
+          && !orderDataIncludesDriverDocId(resource.data, request.resource.data.courierId)
+          && driverDocIsUnauthorizedElectricBicycle(request.resource.data.courierId)
+        )
+      );
+    }
+
     function adminOrderUpdateAllowed() {
       return isAdmin()
         && financialFieldsUnchanged()
@@ -306,7 +364,8 @@ service cloud.firestore {
           'deliveryFeeHeld',
           'courierPayoutStatus',
           'courierTransferId'
-        ]);
+        ])
+        && !adminOrderIntroducesUnauthorizedElectricBicycleAssignment();
     }
 
     // Produtor dono da loja associada ao pedido (via campo producerId)
