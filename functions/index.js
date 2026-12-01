@@ -2833,3 +2833,10 @@ const {
 } = require('./electricBicycleModalityProposalClassification');
 exports.decideElectricBicycleModalityProposalClassification =
   decideElectricBicycleModalityProposalClassificationFn;
+// M299/M327 — privileged operational authorization for initial electric_bicycle eligibility.
+const {
+  authorizeElectricBicycleOperationalEligibility:
+    authorizeElectricBicycleOperationalEligibilityFn,
+} = require('./electricBicycleOperationalAuthorization');
+exports.authorizeElectricBicycleOperationalEligibility =
+  authorizeElectricBicycleOperationalEligibilityFn;

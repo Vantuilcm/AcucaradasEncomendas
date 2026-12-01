@@ -9,6 +9,7 @@ import { ErrorMessage } from '../components/ErrorMessage';
 import { useAppTheme } from '../components/ThemeProvider';
 import { AdminModalityReapprovalPanel } from '../components/admin/AdminModalityReapprovalPanel';
 import { AdminElectricBicycleClassificationPanel } from '../components/admin/AdminElectricBicycleClassificationPanel';
+import { AdminElectricOperationalAuthorizationPanel } from '../components/admin/AdminElectricOperationalAuthorizationPanel';
 import { usePermissions } from '../hooks/usePermissions';
 import { OrderService } from '../services/OrderService';
 import { DeliveryDriverService } from '../services/DeliveryDriverService';
@@ -446,6 +447,10 @@ export function AdminDashboardScreen() {
             <>
               <AdminModalityReapprovalPanel isAdmin={isAdmin} authUserId={authUserId} />
               <AdminElectricBicycleClassificationPanel isAdmin={isAdmin} authUserId={authUserId} />
+              <AdminElectricOperationalAuthorizationPanel
+                isAdmin={isAdmin}
+                authUserId={authUserId}
+              />
             </>
           ) : null}
 
