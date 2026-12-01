@@ -2,6 +2,7 @@
  * M270/M273 — Atomic administrative modality reapproval decision (callable).
  * Contract: M268. Rules boundary: M269/M271. Storage path: M272.
  * M273: live Storage object re-stat before approve (fail-closed).
+ * M299: electric_bicycle operational transition branch (gated; conventional path preserved).
  * Does not initialize Admin SDK (entrypoint owns init). No Stripe / financial side effects.
  */
 'use strict';
@@ -9,7 +10,27 @@
 const functions = require('firebase-functions/v1');
 const admin = require('firebase-admin');
 
+const {
+  CRITERIA_VERSION,
+  canonicalizeVehicleIdentity,
+  cloneTechnicalDeclaration,
+  vehicleIdentitiesEqual,
+  verifyReviewedSelfieAgainstDriver,
+  cloneReviewedSelfieEvidence,
+} = require('./electricBicycleClassificationDecision');
+
+const {
+  technicalDeclarationFingerprint,
+} = require('./secureModalityProposalSelfieRead');
+
+const {
+  buildOperationalMarker,
+  assertNoActiveOrdersInTxn,
+  OPS_STORAGE_LOCK_COLLECTION,
+} = require('./electricBicycleOperationalAuthorization');
+
 const ALLOWED_MODALITIES = new Set(['motorcycle', 'car', 'bicycle']);
+const ALLOWED_OPERATIONAL_MODALITIES = new Set(['motorcycle', 'car', 'bicycle', 'electric_bicycle']);
 const DECIDABLE_STATUSES = new Set(['submitted', 'in_review']);
 const TERMINAL_STATUSES = new Set(['approved', 'rejected', 'cancelled']);
 const ALLOWED_DOC_KEYS = new Set([
@@ -33,6 +54,29 @@ function modalityAllowed(t) {
   return typeof t === 'string' && ALLOWED_MODALITIES.has(t);
 }
 
+function modalityOperationallyAllowed(t) {
+  return typeof t === 'string' && ALLOWED_OPERATIONAL_MODALITIES.has(t);
+}
+
+function assertEntryIntegrity(entry, key) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    throw httpsError('failed-precondition', `document integrity missing for ${key}`);
+  }
+  const pathOk =
+    (typeof entry.storagePath === 'string' && entry.storagePath.length > 0) ||
+    (typeof entry.url === 'string' && entry.url.length > 0);
+  const genOk =
+    (typeof entry.contentGeneration === 'string' && entry.contentGeneration.length > 0) ||
+    (typeof entry.contentGeneration === 'number' && Number.isFinite(entry.contentGeneration)) ||
+    (typeof entry.md5Hash === 'string' && entry.md5Hash.length > 0);
+  if (!pathOk || !genOk) {
+    throw httpsError(
+      'failed-precondition',
+      `document integrity incomplete for ${key} (path+generation required)`
+    );
+  }
+}
+
 function generationToString(value) {
   if (typeof value === 'string' && value.length > 0) return value;
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
@@ -43,48 +87,29 @@ function generationToString(value) {
 /**
  * Fail-closed documentary shape check: each required ref must be a map with
  * storagePath|url and contentGeneration|md5Hash.
+ * M299: electric_bicycle requires no CNH/vehicleDocument (CPF/selfie reuse model).
  */
 function assertDocumentRefsIntegrity(requestedModality, refs) {
+  if (requestedModality === 'electric_bicycle') {
+    if (refs == null) return;
+    if (typeof refs !== 'object' || Array.isArray(refs)) {
+      throw httpsError('failed-precondition', 'requestedDocumentRefs missing or invalid');
+    }
+    for (const key of ['cnhImage', 'vehicleDocument', 'insurance']) {
+      if (refs[key] != null) assertEntryIntegrity(refs[key], key);
+    }
+    return;
+  }
   if (!refs || typeof refs !== 'object' || Array.isArray(refs)) {
     throw httpsError('failed-precondition', 'requestedDocumentRefs missing or invalid');
   }
   const required = ['cnhImage', 'vehicleDocument'];
   for (const key of required) {
-    const entry = refs[key];
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-      throw httpsError('failed-precondition', `document integrity missing for ${key}`);
-    }
-    const pathOk =
-      (typeof entry.storagePath === 'string' && entry.storagePath.length > 0) ||
-      (typeof entry.url === 'string' && entry.url.length > 0);
-    const genOk =
-      (typeof entry.contentGeneration === 'string' && entry.contentGeneration.length > 0) ||
-      (typeof entry.contentGeneration === 'number' && Number.isFinite(entry.contentGeneration)) ||
-      (typeof entry.md5Hash === 'string' && entry.md5Hash.length > 0);
-    if (!pathOk || !genOk) {
-      throw httpsError(
-        'failed-precondition',
-        `document integrity incomplete for ${key} (path+generation required)`
-      );
-    }
+    assertEntryIntegrity(refs[key], key);
   }
   if (refs.insurance != null) {
-    const entry = refs.insurance;
-    if (typeof entry !== 'object' || Array.isArray(entry)) {
-      throw httpsError('failed-precondition', 'insurance ref malformed');
-    }
-    const pathOk =
-      (typeof entry.storagePath === 'string' && entry.storagePath.length > 0) ||
-      (typeof entry.url === 'string' && entry.url.length > 0);
-    const genOk =
-      (typeof entry.contentGeneration === 'string' && entry.contentGeneration.length > 0) ||
-      (typeof entry.contentGeneration === 'number' && Number.isFinite(entry.contentGeneration)) ||
-      (typeof entry.md5Hash === 'string' && entry.md5Hash.length > 0);
-    if (!pathOk || !genOk) {
-      throw httpsError('failed-precondition', 'insurance integrity incomplete');
-    }
+    assertEntryIntegrity(refs.insurance, 'insurance');
   }
-  void requestedModality;
 }
 
 function refsEvidenceFingerprint(refs) {
@@ -241,16 +266,27 @@ async function liveGetFileMetadata({ storagePath }) {
  * Compares request evidence (contentGeneration and/or md5Hash) to Storage metadata.
  */
 async function verifyReviewedStorageObjects(getFileMetadata, ctx) {
-  const { requestId, userId, analyzedVersion, requestVersion, refs } = ctx;
+  const { requestId, userId, analyzedVersion, requestVersion, refs, requestedModality } = ctx;
   if (requestVersion !== analyzedVersion) {
     throw httpsError('failed-precondition', 'Stale analyzed version');
   }
-  assertDocumentRefsIntegrity(null, refs);
+  assertDocumentRefsIntegrity(requestedModality || null, refs);
+
+  // Electric: no mandatory modality docs; optional present refs still verified.
+  if (requestedModality === 'electric_bicycle') {
+    const optionalKeys = ['cnhImage', 'vehicleDocument', 'insurance'].filter(
+      (k) => refs && refs[k] != null
+    );
+    if (optionalKeys.length === 0) {
+      return refsEvidenceFingerprint(refs || {});
+    }
+  }
 
   const keys = ['cnhImage', 'vehicleDocument'];
   if (refs.insurance != null) keys.push('insurance');
 
   for (const key of keys) {
+    if (requestedModality === 'electric_bicycle' && refs[key] == null) continue;
     const entry = refs[key];
     if (entry.bucket != null) {
       throw httpsError('failed-precondition', 'Client-supplied bucket is not trusted');
@@ -389,8 +425,37 @@ async function decideModalityChangeRequestCore(db, input, deps = {}) {
           userId: pre.userId,
           analyzedVersion,
           requestVersion: pre.requestVersion,
-          refs: pre.requestedDocumentRefs,
+          refs: pre.requestedDocumentRefs || {},
+          requestedModality: pre.requestedModality,
         });
+
+        // M299: electric transition — re-stat cadastral selfie bound to proposal classification.
+        if (pre.requestedModality === 'electric_bicycle') {
+          const proposalClass = pre.electricBicycleProposalClassification;
+          if (!proposalClass || proposalClass.decision !== 'approved') {
+            throw httpsError(
+              'failed-precondition',
+              'Approved electric proposal classification required'
+            );
+          }
+          if (proposalClass.criteriaVersion !== CRITERIA_VERSION) {
+            throw httpsError('failed-precondition', 'Proposal classification criteriaVersion mismatch');
+          }
+          const evidence = proposalClass.reviewedDocumentEvidence || proposalClass.reviewedSelfieEvidence;
+          if (!evidence || typeof evidence !== 'object') {
+            throw httpsError('failed-precondition', 'Proposal classification selfie evidence missing');
+          }
+          const driverPreSnap = await db.collection('delivery_drivers').doc(pre.driverId).get();
+          if (!driverPreSnap.exists) {
+            throw httpsError('not-found', 'Driver registration not found');
+          }
+          const driverPre = driverPreSnap.data() || {};
+          const reviewed = cloneReviewedSelfieEvidence({
+            storagePath: evidence.storagePath,
+            contentGeneration: generationToString(evidence.contentGeneration),
+          });
+          await verifyReviewedSelfieAgainstDriver(driverPre, reviewed, deps);
+        }
       }
     }
   }
@@ -465,11 +530,8 @@ async function decideModalityChangeRequestCore(db, input, deps = {}) {
       );
     }
 
-    if (!modalityAllowed(request.requestedModality)) {
+    if (!modalityOperationallyAllowed(request.requestedModality)) {
       throw httpsError('failed-precondition', 'Requested modality not operationally allowed');
-    }
-    if (request.requestedModality === 'electric_bicycle') {
-      throw httpsError('failed-precondition', 'electric_bicycle activation not authorized');
     }
     if (request.requestedModality === request.previousModality) {
       throw httpsError('failed-precondition', 'Requested modality equals previous');
@@ -482,11 +544,16 @@ async function decideModalityChangeRequestCore(db, input, deps = {}) {
       throw httpsError('failed-precondition', 'requestedVehicle inconsistent');
     }
 
+    const isElectric = request.requestedModality === 'electric_bicycle';
+
     // Shape check for both approve and reject (reject does not live-re-stat Storage).
-    assertDocumentRefsIntegrity(request.requestedModality, request.requestedDocumentRefs);
+    assertDocumentRefsIntegrity(
+      request.requestedModality,
+      request.requestedDocumentRefs || (isElectric ? {} : null)
+    );
 
     if (decision === 'approve') {
-      const liveFp = refsEvidenceFingerprint(request.requestedDocumentRefs);
+      const liveFp = refsEvidenceFingerprint(request.requestedDocumentRefs || {});
       if (!approvedEvidenceFingerprint || liveFp !== approvedEvidenceFingerprint) {
         throw httpsError(
           'failed-precondition',
@@ -515,23 +582,120 @@ async function decideModalityChangeRequestCore(db, input, deps = {}) {
       };
     }
 
-    const approvedDocs = mapApprovedDocuments(request.requestedDocumentRefs);
-    const existingDocs =
-      driver.documents && typeof driver.documents === 'object' ? { ...driver.documents } : {};
-    const mergedDocs = { ...existingDocs, ...approvedDocs };
+    // Active delivery concurrency gate (electric and conventional transitions).
+    await assertNoActiveOrdersInTxn(tx, db, request.driverId, request.userId);
 
-    tx.update(driverRef, {
-      vehicle: {
+    if (isElectric) {
+      const proposalClass = request.electricBicycleProposalClassification;
+      if (!proposalClass || proposalClass.decision !== 'approved') {
+        throw httpsError(
+          'failed-precondition',
+          'Approved electric proposal classification required'
+        );
+      }
+      if (proposalClass.criteriaVersion !== CRITERIA_VERSION) {
+        throw httpsError('failed-precondition', 'Proposal classification criteriaVersion mismatch');
+      }
+      if (!request.electricBicycleTechnicalDeclaration) {
+        throw httpsError('failed-precondition', 'Electric technical declaration missing on request');
+      }
+      const requestDecl = cloneTechnicalDeclaration(request.electricBicycleTechnicalDeclaration);
+      if (
+        proposalClass.technicalDeclaration &&
+        JSON.stringify(cloneTechnicalDeclaration(proposalClass.technicalDeclaration)) !==
+          JSON.stringify(requestDecl)
+      ) {
+        throw httpsError('failed-precondition', 'Declaration diverged from proposal classification');
+      }
+      const proposedIdentity = canonicalizeVehicleIdentity({
         type: request.requestedVehicle.type,
         brand: request.requestedVehicle.brand,
         model: request.requestedVehicle.model,
         year: request.requestedVehicle.year,
-        plate: request.requestedVehicle.plate,
         color: request.requestedVehicle.color,
-      },
-      documents: mergedDocs,
-      updatedAt: nowIso,
-    });
+      });
+      if (
+        proposalClass.analyzedVehicleIdentity &&
+        !vehicleIdentitiesEqual(
+          proposedIdentity,
+          canonicalizeVehicleIdentity(proposalClass.analyzedVehicleIdentity)
+        )
+      ) {
+        throw httpsError('failed-precondition', 'Proposed vehicle identity diverged from classification');
+      }
+
+      const declarationFingerprint = technicalDeclarationFingerprint(requestDecl);
+      const marker = buildOperationalMarker({
+        decisionId,
+        source: 'modality_request',
+        sourceId: requestId,
+        vehicleIdentity: proposedIdentity,
+        declarationFingerprint,
+        classificationDecisionId: proposalClass.decisionId,
+        authorizedBy: uid,
+        authorizedAt: nowIso,
+        boundTechnicalDeclaration: requestDecl,
+      });
+
+      const existingDocs =
+        driver.documents && typeof driver.documents === 'object' ? { ...driver.documents } : {};
+      // Preserve cadastral faceImage; electric has no mandatory modality docs to merge.
+      const approvedDocs = mapApprovedDocuments(request.requestedDocumentRefs || {});
+      const mergedDocs = { ...existingDocs, ...approvedDocs };
+
+      tx.update(driverRef, {
+        vehicle: {
+          type: request.requestedVehicle.type,
+          brand: request.requestedVehicle.brand,
+          model: request.requestedVehicle.model,
+          year: request.requestedVehicle.year,
+          plate: request.requestedVehicle.plate || '',
+          color: request.requestedVehicle.color,
+        },
+        documents: mergedDocs,
+        electricBicycleTechnicalDeclaration: requestDecl,
+        electricBicycleOperationalAuthorization: marker,
+        updatedAt: nowIso,
+      });
+
+      const storageLockRef = db.collection(OPS_STORAGE_LOCK_COLLECTION).doc(request.userId);
+      tx.set(storageLockRef, {
+        driverId: request.driverId,
+        authorized: true,
+        decisionId,
+        source: 'modality_request',
+        lockedAt: nowIso,
+      });
+    } else {
+      if (!modalityAllowed(request.requestedModality)) {
+        throw httpsError('failed-precondition', 'Requested modality not operationally allowed');
+      }
+      const approvedDocs = mapApprovedDocuments(request.requestedDocumentRefs);
+      const existingDocs =
+        driver.documents && typeof driver.documents === 'object' ? { ...driver.documents } : {};
+      const mergedDocs = { ...existingDocs, ...approvedDocs };
+
+      const driverUpdate = {
+        vehicle: {
+          type: request.requestedVehicle.type,
+          brand: request.requestedVehicle.brand,
+          model: request.requestedVehicle.model,
+          year: request.requestedVehicle.year,
+          plate: request.requestedVehicle.plate,
+          color: request.requestedVehicle.color,
+        },
+        documents: mergedDocs,
+        updatedAt: nowIso,
+      };
+      // Leaving electric: clear operational marker + storage lock.
+      if (operationalType === 'electric_bicycle') {
+        driverUpdate.electricBicycleOperationalAuthorization = admin.firestore.FieldValue.delete();
+        const storageLockRef = db.collection(OPS_STORAGE_LOCK_COLLECTION).doc(request.userId);
+        tx.delete(storageLockRef);
+      }
+
+      tx.update(driverRef, driverUpdate);
+    }
 
     tx.update(requestRef, {
       status: 'approved',
