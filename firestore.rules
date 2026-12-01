@@ -738,10 +738,10 @@ service cloud.firestore {
         && deliveryDriverOpsAuthProtectedFieldsUnchanged();
     }
 
-    // M269: same-type vehicle map updates OK; modality (vehicle.type) locked while
-    // delivery_drivers.status == active (M268). Pending/inactive/blocked owners may
-    // still edit type during pre-approval (D27 product contract). Admin unrestricted
-    // on delivery_drivers remains (residual direct-write bypass until Function mission).
+    // M269/M271: same-type vehicle map updates OK.
+    // M271: client admin cannot change vehicle.type (reapproval via Function/Admin SDK).
+    // Owner may change type only while status==pending (initial D27); inactive/blocked locked
+    // to prevent demote→edit→reactivate bypass without a new schema field.
     function deliveryDriverVehicleTypeUnchanged() {
       return !request.resource.data.diff(resource.data).affectedKeys().hasAny(['vehicle'])
         || (
@@ -758,10 +758,30 @@ service cloud.firestore {
     function deliveryDriverOwnerUpdateWithModalityLock() {
       return deliveryDriverOwnerUpdateOk()
         && (
-          !('status' in resource.data)
-          || resource.data.status != 'active'
+          ('status' in resource.data && resource.data.status == 'pending')
           || deliveryDriverVehicleTypeUnchanged()
         )
+        && !deliveryDriverResultIsUnauthorizedElectricBicycleActive();
+    }
+
+    // Disallow client-admin forcing previously-approved drivers back to pending
+    // (would reopen owner type edits). Initial pending→pending no-op still OK.
+    function deliveryDriverAdminStatusTransitionOk() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status'])
+        || request.resource.data.status != 'pending'
+        || ('status' in resource.data && resource.data.status == 'pending');
+    }
+
+    function deliveryDriverAdminUpdateOk() {
+      return isAdmin()
+        && deliveryDriverAdminStatusTransitionOk()
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['vehicle'])
+          || deliveryDriverVehicleTypeUnchanged()
+        )
+        && deliveryDriverClassificationRecordUnchanged()
+        && deliveryDriverOperationalAuthRecordUnchanged()
+        && deliveryDriverOpsAuthProtectedFieldsUnchanged()
         && !deliveryDriverResultIsUnauthorizedElectricBicycleActive();
     }
 
@@ -970,7 +990,8 @@ service cloud.firestore {
     match /delivery_drivers/{driverId} {
       allow read: if isAdmin() || isOwner(resource.data.userId);
       allow create: if deliveryDriverOwnerCreateOk();
-      allow update: if (isAdmin() && deliveryDriverClassificationRecordUnchanged() && deliveryDriverOperationalAuthRecordUnchanged() && deliveryDriverOpsAuthProtectedFieldsUnchanged() && !deliveryDriverResultIsUnauthorizedElectricBicycleActive()) || deliveryDriverOwnerUpdateWithModalityLock();
+      allow update: if deliveryDriverAdminUpdateOk()
+        || deliveryDriverOwnerUpdateWithModalityLock();
       allow delete: if isAdmin();
     }
 
