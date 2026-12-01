@@ -230,7 +230,7 @@ describe('M298 courier electric modality request UI', () => {
     ).toBe('7b5c317268e7e87c966a95441e6ea206c975e919');
     expect(
       execSync('git hash-object firestore.rules', { encoding: 'utf8' }).trim()
-    ).toBe('bc93b256fbf58cc98699a7885a58ca3fc222fe9f');
+    ).toBe('029e292168352dce809b8fcd2f01ca9b89b47e08');
   });
 });
 

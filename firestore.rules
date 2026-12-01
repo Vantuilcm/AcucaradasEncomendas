@@ -59,14 +59,79 @@ service cloud.firestore {
     }
 
 
+    // M280/M299: safe nested vehicle.type check (do not treat missing/null/non-map as e-bike).
+    function deliveryDriverDataIsElectricBicycle(data) {
+      return 'vehicle' in data
+        && data.vehicle is map
+        && 'type' in data.vehicle
+        && data.vehicle.type == 'electric_bicycle';
+    }
+
+    // M299: operational authorization marker validity vs live driver fields.
+    function deliveryDriverHasValidElectricOperationalAuthorization(data) {
+      return 'electricBicycleOperationalAuthorization' in data
+        && data.electricBicycleOperationalAuthorization is map
+        && data.electricBicycleOperationalAuthorization.keys().hasAll([
+          'decisionId',
+          'source',
+          'sourceId',
+          'vehicleIdentity',
+          'declarationFingerprint',
+          'classificationDecisionId',
+          'criteriaVersion',
+          'authorizedBy',
+          'authorizedAt',
+          'boundTechnicalDeclaration'
+        ])
+        && data.electricBicycleOperationalAuthorization.criteriaVersion
+          == 'CONTRAN_996_2023_COMMON_EBIKE_V1'
+        && data.electricBicycleOperationalAuthorization.vehicleIdentity is map
+        && data.electricBicycleOperationalAuthorization.vehicleIdentity.type == 'electric_bicycle'
+        && deliveryDriverDataIsElectricBicycle(data)
+        && data.vehicle.brand == data.electricBicycleOperationalAuthorization.vehicleIdentity.brand
+        && data.vehicle.model == data.electricBicycleOperationalAuthorization.vehicleIdentity.model
+        && data.vehicle.year == data.electricBicycleOperationalAuthorization.vehicleIdentity.year
+        && data.vehicle.color == data.electricBicycleOperationalAuthorization.vehicleIdentity.color
+        && 'electricBicycleTechnicalDeclaration' in data
+        && data.electricBicycleTechnicalDeclaration
+          == data.electricBicycleOperationalAuthorization.boundTechnicalDeclaration
+        && (
+          data.electricBicycleOperationalAuthorization.source != 'initial'
+          || (
+            'electricBicycleClassification' in data
+            && data.electricBicycleClassification is map
+            && data.electricBicycleClassification.decision == 'approved'
+            && data.electricBicycleClassification.decisionId
+              == data.electricBicycleOperationalAuthorization.classificationDecisionId
+          )
+        );
+    }
+
+    // M299: electric active only with valid operational marker (replaces absolute M280 deny).
+    function deliveryDriverResultIsUnauthorizedElectricBicycleActive() {
+      return 'status' in request.resource.data
+        && request.resource.data.status == 'active'
+        && deliveryDriverDataIsElectricBicycle(request.resource.data)
+        && !deliveryDriverHasValidElectricOperationalAuthorization(request.resource.data);
+    }
+
     // M263 candidate: new claim requires authoritative delivery_drivers/{id}
     // owned by auth uid with administrative status == 'active'.
     // Does not apply to courierStatusUpdateAllowed (in-progress deliveries).
+    // M299/M333: electric_bicycle claims require valid operational authorization marker.
     function courierClaimDriverEligible(driverDocId) {
       return exists(/databases/$(database)/documents/delivery_drivers/$(driverDocId))
         && get(/databases/$(database)/documents/delivery_drivers/$(driverDocId)).data.userId == request.auth.uid
         && 'status' in get(/databases/$(database)/documents/delivery_drivers/$(driverDocId)).data
-        && get(/databases/$(database)/documents/delivery_drivers/$(driverDocId)).data.status == 'active';
+        && get(/databases/$(database)/documents/delivery_drivers/$(driverDocId)).data.status == 'active'
+        && (
+          !deliveryDriverDataIsElectricBicycle(
+            get(/databases/$(database)/documents/delivery_drivers/$(driverDocId)).data
+          )
+          || deliveryDriverHasValidElectricOperationalAuthorization(
+            get(/databases/$(database)/documents/delivery_drivers/$(driverDocId)).data
+          )
+        );
     }
 
     // ================================
@@ -521,19 +586,66 @@ service cloud.firestore {
     }
 
     // M284: authoritative electricBicycleClassification is Admin-SDK/Function-only.
+    // M299/M333: electricBicycleOperationalAuthorization likewise Admin-SDK/Function-only.
     // Client owner/admin must not create, forge, mutate, or remove the top-level key.
     function deliveryDriverClassificationKeys() {
       return ['electricBicycleClassification'];
     }
 
+    function deliveryDriverOperationalAuthKeys() {
+      return ['electricBicycleOperationalAuthorization'];
+    }
+
+    function deliveryDriverPrivilegedAuthKeys() {
+      return ['electricBicycleClassification', 'electricBicycleOperationalAuthorization'];
+    }
+
     function deliveryDriverHasNoClassificationRecord(data) {
-      return !data.keys().hasAny(deliveryDriverClassificationKeys());
+      return !data.keys().hasAny(deliveryDriverClassificationKeys())
+        && !data.keys().hasAny(deliveryDriverOperationalAuthKeys());
     }
 
     function deliveryDriverClassificationRecordUnchanged() {
       return !request.resource.data.diff(resource.data)
         .affectedKeys().hasAny(deliveryDriverClassificationKeys());
     }
+
+    function deliveryDriverOperationalAuthRecordUnchanged() {
+      return !request.resource.data.diff(resource.data)
+        .affectedKeys().hasAny(deliveryDriverOperationalAuthKeys());
+    }
+
+    // While operational auth marker exists: freeze declaration + faceImage reference.
+    function deliveryDriverOpsAuthProtectedFieldsUnchanged() {
+      return !('electricBicycleOperationalAuthorization' in resource.data)
+        || (
+          (
+            !(
+              'electricBicycleTechnicalDeclaration' in resource.data
+              || 'electricBicycleTechnicalDeclaration' in request.resource.data
+            )
+            || request.resource.data.electricBicycleTechnicalDeclaration
+              == resource.data.electricBicycleTechnicalDeclaration
+          )
+          && (
+            !('documents' in resource.data)
+            || !('documents' in request.resource.data)
+            || (
+              resource.data.documents is map
+              && request.resource.data.documents is map
+              && (
+                (!('faceImage' in resource.data.documents) && !('faceImage' in request.resource.data.documents))
+                || (
+                  'faceImage' in resource.data.documents
+                  && 'faceImage' in request.resource.data.documents
+                  && resource.data.documents.faceImage == request.resource.data.documents.faceImage
+                )
+              )
+            )
+          )
+        );
+    }
+    
     function deliveryDriverOwnerCreateOk() {
       return isAuthenticated()
         && request.resource.data.userId == request.auth.uid
@@ -547,7 +659,8 @@ service cloud.firestore {
         && request.resource.data.rating == 0
         && request.resource.data.totalDeliveries == 0
         && request.resource.data.totalEarnings == 0
-        && deliveryDriverHasNoClassificationRecord(request.resource.data);
+        && deliveryDriverHasNoClassificationRecord(request.resource.data)
+        && !deliveryDriverResultIsUnauthorizedElectricBicycleActive();
     }
 
     function deliveryDriverOwnerUpdateOk() {
@@ -560,8 +673,10 @@ service cloud.firestore {
             'totalDeliveries',
             'totalEarnings',
             'createdAt',
-            'electricBicycleClassification'
-          ]);
+            'electricBicycleClassification',
+            'electricBicycleOperationalAuthorization'
+          ])
+        && deliveryDriverOpsAuthProtectedFieldsUnchanged();
     }
 
     // M269: same-type vehicle map updates OK; modality (vehicle.type) locked while
@@ -587,7 +702,8 @@ service cloud.firestore {
           !('status' in resource.data)
           || resource.data.status != 'active'
           || deliveryDriverVehicleTypeUnchanged()
-        );
+        )
+        && !deliveryDriverResultIsUnauthorizedElectricBicycleActive();
     }
 
     function modalityTypeAllowed(t) {
@@ -795,7 +911,7 @@ service cloud.firestore {
     match /delivery_drivers/{driverId} {
       allow read: if isAdmin() || isOwner(resource.data.userId);
       allow create: if deliveryDriverOwnerCreateOk();
-      allow update: if (isAdmin() && deliveryDriverClassificationRecordUnchanged()) || deliveryDriverOwnerUpdateWithModalityLock();
+      allow update: if (isAdmin() && deliveryDriverClassificationRecordUnchanged() && deliveryDriverOperationalAuthRecordUnchanged() && deliveryDriverOpsAuthProtectedFieldsUnchanged() && !deliveryDriverResultIsUnauthorizedElectricBicycleActive()) || deliveryDriverOwnerUpdateWithModalityLock();
       allow delete: if isAdmin();
     }
 
