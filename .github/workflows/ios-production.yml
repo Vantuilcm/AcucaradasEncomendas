@@ -72,8 +72,8 @@ jobs:
           fi
           echo "=== Production contract gate (no secrets printed) ==="
           # B03 release: ORIGINAL is pre-B03 port (10620551). B03 lineage is not a descendant of 1311.
-          # M175: exclusive contract branch for BN 1317 from M167 tip; allowlist = exact ORIGINAL..HEAD.
-          EXPECT_BRANCH='safe/ae-ios-1317-courier-server-probe-m213'
+          # Build 1319: exclusive release contract branch on M337 validated baseline; allowlist = exact ORIGINAL..HEAD.
+          EXPECT_BRANCH='release/ae-production-stabilized-v1'
           ORIGINAL_SHA='10620551d4aab848c1b6dde35609bdfe91723c7d'
           if [ "${GITHUB_REF_NAME}" != "${EXPECT_BRANCH}" ]; then
             echo "FAIL: GITHUB_REF_NAME mismatch"
@@ -114,14 +114,49 @@ jobs:
           DIFF_FILES=$(git diff --name-only "${ORIGINAL_SHA}" HEAD)
           EXPECT_FILES=$(printf '%s\n' \
             '.github/workflows/ios-production.yml' \
+            'app.json' \
             'firestore.rules' \
+            'functions/__tests__/electricBicycleOperationalAuthorization.m299.test.js' \
+            'functions/__tests__/modalityChangeDecision.m299.electric.test.js' \
+            'functions/electricBicycleClassificationDecision.js' \
+            'functions/electricBicycleModalityProposalClassification.js' \
+            'functions/electricBicycleOperationalAuthorization.js' \
+            'functions/index.js' \
+            'functions/initialRegistrationDocumentRead.js' \
+            'functions/modalityChangeDecision.js' \
+            'functions/modalityDocumentSecureRead.js' \
+            'functions/secureModalityProposalSelfieRead.js' \
+            'src/components/admin/AdminElectricBicycleClassificationPanel.tsx' \
+            'src/components/admin/AdminElectricOperationalAuthorizationPanel.tsx' \
+            'src/components/admin/AdminModalityReapprovalPanel.tsx' \
             'src/hooks/driverOnboardingPersonalStore.ts' \
             'src/navigation/AppNavigator.tsx' \
+            'src/screens/AdminDashboardScreen.tsx' \
             'src/screens/DeliveryDriverRegistration.tsx' \
             'src/screens/DriverDocumentsScreen.tsx' \
+            'src/screens/DriverVehicleScreen.tsx' \
             'src/screens/EntregadorProfileScreen.tsx' \
+            'src/screens/OrderManagementScreen.tsx' \
+            'src/screens/__tests__/AdminElectricBicycleClassification.m290.test.tsx' \
+            'src/screens/__tests__/AdminElectricOperationalAuthorization.m299.test.tsx' \
+            'src/screens/__tests__/AdminElectricProposalClassification.m297.test.tsx' \
+            'src/screens/__tests__/AdminModalityReapproval.m277.test.tsx' \
+            'src/screens/__tests__/DeliveryDriverRegistration.m286.ebike.test.ts' \
             'src/screens/__tests__/DeliveryDriverRegistration.submit.integration.test.tsx' \
+            'src/screens/__tests__/DriverVehicleScreen.modalityRequest.m276.test.tsx' \
+            'src/screens/__tests__/DriverVehicleScreen.modalityRequest.m298.test.tsx' \
+            'src/screens/__tests__/OrderManagementScreen.claim.m332.test.ts' \
+            'src/services/AdminElectricBicycleClassificationService.ts' \
+            'src/services/AdminElectricOperationalAuthorizationService.ts' \
+            'src/services/AdminElectricProposalClassificationService.ts' \
+            'src/services/AdminModalityReapprovalService.ts' \
             'src/services/DeliveryDriverService.ts' \
+            'src/services/ModalityChangeRequestService.ts' \
+            'src/services/OrderService.ts' \
+            'src/services/__tests__/OrderService.acceptOrderAtomic.courierUid.test.ts' \
+            'src/services/__tests__/OrderService.acceptOrderAtomic.eligibility.m332.test.ts' \
+            'src/types/DeliveryDriver.ts' \
+            'src/utils/courierDocumentPolicy.ts' \
             'storage.rules' \
             'version-state.json')
           if [ "${DIFF_FILES}" != "${EXPECT_FILES}" ]; then
@@ -134,10 +169,9 @@ jobs:
             echo "FAIL: DeliveryDriverService blob is not the approved M006 reader blob"
             exit 1
           fi
-          # G06 non-OrderService files: exact blob equality to approved G06 SHA (unchanged by B03)
+          # G06 non-OrderService files: exact blob equality to approved G06 SHA
           G06_INTEGRITY_FILES=$(printf '%s\n' \
             'src/screens/DriverHomeScreen.tsx' \
-            'src/services/__tests__/OrderService.acceptOrderAtomic.courierUid.test.ts' \
             'src/utils/__tests__/courierAcceptAuthGate.test.ts' \
             'src/utils/courierAcceptAuthGate.ts')
           while IFS= read -r g06_path; do
@@ -151,25 +185,17 @@ jobs:
           done <<EOF
           ${G06_INTEGRITY_FILES}
           EOF
-          # OrderService: immutable B01 blob (A01 + getOrdersForDriverEarnings only)
-          A01_ORDERSERVICE_BLOB='725f0364972421739fa2df877289a29c44571cb1'
-          APPROVED_B01_ORDERSERVICE_BLOB='96b4ec7a4f28fe18b5050fa9f7cd5815f1213875'
+          # M332 approved courierUid test + OrderService blobs (exact)
+          APPROVED_M332_COURIER_UID_TEST_BLOB='1a65c32e2ab361c111b310a2249dfa914e3294a8'
+          HEAD_COURIER_UID_TEST_BLOB=$(git rev-parse 'HEAD:src/services/__tests__/OrderService.acceptOrderAtomic.courierUid.test.ts')
+          if [ "${HEAD_COURIER_UID_TEST_BLOB}" != "${APPROVED_M332_COURIER_UID_TEST_BLOB}" ]; then
+            echo "FAIL: OrderService.acceptOrderAtomic.courierUid.test.ts blob is not the approved M332 blob"
+            exit 1
+          fi
+          APPROVED_M332_ORDERSERVICE_BLOB='51112589f9277f377f6c2e3d2c4a588ed6be0bda'
           HEAD_OS_BLOB=$(git rev-parse 'HEAD:src/services/OrderService.ts')
-          if [ "${HEAD_OS_BLOB}" != "${APPROVED_B01_ORDERSERVICE_BLOB}" ]; then
-            echo "FAIL: OrderService HEAD blob is not the approved B01 earnings reader blob"
-            exit 1
-          fi
-          OS_DIFF=$(git diff --no-color "${A01_ORDERSERVICE_BLOB}" "${APPROVED_B01_ORDERSERVICE_BLOB}" || true)
-          if ! printf '%s\n' "${OS_DIFF}" | grep -q 'async getOrdersForDriverEarnings(driverId: string)'; then
-            echo "FAIL: approved B01 OrderService delta missing getOrdersForDriverEarnings"
-            exit 1
-          fi
-          if printf '%s\n' "${OS_DIFF}" | grep -E '^[+-].*acceptOrderAtomic|^[+-].*DRIVER_USERID_REQUIRED|^[+-].*validatedUserId|^[+-].*G06_R3' >/dev/null; then
-            echo "FAIL: OrderService A01→B01 delta touches acceptOrderAtomic/G06 Auth UID contract"
-            exit 1
-          fi
-          if ! printf '%s\n' "${OS_DIFF}" | grep -q '^@@ -137,6 +137,56 @@'; then
-            echo "FAIL: OrderService A01→B01 delta hunk anchor unexpected (must remain earnings-only insert)"
+          if [ "${HEAD_OS_BLOB}" != "${APPROVED_M332_ORDERSERVICE_BLOB}" ]; then
+            echo "FAIL: OrderService HEAD blob is not the approved M332 blob"
             exit 1
           fi
           # B03 sanitized Driver Documents blobs (exact)
@@ -185,23 +211,23 @@ jobs:
             echo "FAIL: driverOnboardingPersonalStore blob is not the approved B03 sanitized blob"
             exit 1
           fi
-          # M167 functional blobs (exact) — fail-closed locks for courier Rules + registration
-          APPROVED_M167_DDR_BLOB='25ecda670185a6b68f7c1f38139606fcf16af7d7'
-          APPROVED_M167_RULES_BLOB='983115477d61985a75aab142574bfd39de72a746'
-          APPROVED_M167_DDR_SUBMIT_TEST_BLOB='450d0fd97df22252a0a3ec9ba42f34ca413a67fb'
+          # M328/M335/M337 approved functional blobs (exact) — fail-closed locks for courier Rules + registration
+          APPROVED_M328_DDR_BLOB='af947fbd55da5e41bca803fe4af975936b4f9af0'
+          APPROVED_M335_RULES_BLOB='aa9d3d894ac08b41dc95001cac52795bad081b49'
+          APPROVED_M328_DDR_SUBMIT_TEST_BLOB='3153c5b08aeb8fd1e53ebdc3f8a7d435bbc7cbfa'
           HEAD_DDR_BLOB=$(git rev-parse 'HEAD:src/screens/DeliveryDriverRegistration.tsx')
           HEAD_RULES_BLOB=$(git rev-parse 'HEAD:firestore.rules')
           HEAD_DDR_TEST_BLOB=$(git rev-parse 'HEAD:src/screens/__tests__/DeliveryDriverRegistration.submit.integration.test.tsx')
-          if [ "${HEAD_DDR_BLOB}" != "${APPROVED_M167_DDR_BLOB}" ]; then
-            echo "FAIL: DeliveryDriverRegistration blob is not the approved M167 blob"
+          if [ "${HEAD_DDR_BLOB}" != "${APPROVED_M328_DDR_BLOB}" ]; then
+            echo "FAIL: DeliveryDriverRegistration blob is not the approved M328 blob"
             exit 1
           fi
-          if [ "${HEAD_RULES_BLOB}" != "${APPROVED_M167_RULES_BLOB}" ]; then
-            echo "FAIL: firestore.rules blob is not the approved M167 blob"
+          if [ "${HEAD_RULES_BLOB}" != "${APPROVED_M335_RULES_BLOB}" ]; then
+            echo "FAIL: firestore.rules blob is not the approved M335 blob"
             exit 1
           fi
-          if [ "${HEAD_DDR_TEST_BLOB}" != "${APPROVED_M167_DDR_SUBMIT_TEST_BLOB}" ]; then
-            echo "FAIL: DeliveryDriverRegistration submit integration test blob is not the approved M167 blob"
+          if [ "${HEAD_DDR_TEST_BLOB}" != "${APPROVED_M328_DDR_SUBMIT_TEST_BLOB}" ]; then
+            echo "FAIL: DeliveryDriverRegistration submit integration test blob is not the approved M328 blob"
             exit 1
           fi
           [ "${APP_ENV}" = "production" ] || { echo "FAIL: APP_ENV"; exit 1; }
@@ -288,7 +314,7 @@ jobs:
           echo "🔄 [ENFORCE] Sincronizando Build Number..."
           node scripts/ci/force-build-number.js --run
           TARGET_VERSION='1.1.8'
-          TARGET_BUILD='1318'
+          TARGET_BUILD='1319'
           TARGET_BUNDLE='com.acucaradas.encomendas'
           APP_VERSION=$(jq -er '.expo.version' app.json)
           STATE_VERSION=$(jq -er '.version' version-state.json)
