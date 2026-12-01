@@ -1,7 +1,9 @@
 /**
  * M276 — Courier modality change request client (modality_change_requests only).
- * Sequence: create draft → Storage upload (draft) → update refs → submit.
+ * M298 — electric_bicycle requestable in proposal flow only (not operational enablement).
+ * Sequence: create draft → Storage upload (draft) → update refs → submit / cancel.
  * Document view: secureModalityDocumentRead only (generation-bound callable; no client URL issuance).
+ * Never writes electricBicycleProposalClassification (M294 lock).
  */
 import type { ElectricBicycleTechnicalDeclaration } from '../types/DeliveryDriver';
 import { getCourierDocumentPolicy } from '../utils/courierDocumentPolicy';
@@ -101,11 +103,53 @@ export type SecureDocumentReadResult = {
 
 const REQUEST_COLLECTION = 'modality_change_requests';
 const OPEN_STATUSES: ModalityRequestStatus[] = ['draft', 'submitted', 'in_review'];
+/** Conventional modalities eligible as previousModality / operational approval helpers. */
 const ENABLED_MODALITIES: RequestModalityType[] = ['motorcycle', 'car', 'bicycle'];
+/** Modalities that may be proposed via modality_change_requests (M292 allowlist). */
+const REQUESTABLE_MODALITIES: RequestModalityType[] = [
+  'motorcycle',
+  'car',
+  'bicycle',
+  'electric_bicycle',
+];
 const DOC_KEYS = ['cnhImage', 'vehicleDocument', 'insurance'] as const;
 
 export function isEnabledRequestModality(value: unknown): value is RequestModalityType {
   return typeof value === 'string' && (ENABLED_MODALITIES as string[]).includes(value);
+}
+
+/** M298: includes electric_bicycle for courier proposal create/edit/submit only. */
+export function isRequestableModality(value: unknown): value is RequestModalityType {
+  return typeof value === 'string' && (REQUESTABLE_MODALITIES as string[]).includes(value);
+}
+
+export function cloneTechnicalDeclarationForRequest(
+  raw: ElectricBicycleTechnicalDeclaration
+): ElectricBicycleTechnicalDeclaration {
+  const out: ElectricBicycleTechnicalDeclaration = {
+    twoWheels: raw.twoWheels,
+    auxiliaryMotorNominalPowerWattsMax: raw.auxiliaryMotorNominalPowerWattsMax,
+    pedalAssist: raw.pedalAssist,
+    electricAssistSpeedLimitKmh: raw.electricAssistSpeedLimitKmh,
+    noManualPropulsionThrottle: raw.noManualPropulsionThrottle,
+  };
+  if (raw.walkAssistModeMaxKmh !== undefined) {
+    out.walkAssistModeMaxKmh = raw.walkAssistModeMaxKmh;
+  }
+  return out;
+}
+
+export function proposalClassificationStatusLabel(
+  rec: ElectricBicycleProposalClassificationRecord | undefined
+): string {
+  if (!rec || typeof rec.decision !== 'string') return 'Aguardando classificação administrativa';
+  if (rec.decision === 'approved') {
+    return 'Classificação da proposta: aprovada (não altera a modalidade operacional)';
+  }
+  if (rec.decision === 'rejected') {
+    return 'Classificação da proposta: rejeitada (modalidade operacional preservada)';
+  }
+  return `Classificação da proposta: ${rec.decision}`;
 }
 
 export function assertGenerationString(value: unknown): string {
@@ -213,9 +257,17 @@ export class ModalityChangeRequestService {
     requestedModality: RequestModalityType;
     requestedVehicle: RequestedVehicle;
     previousModality?: RequestModalityType;
+    electricBicycleTechnicalDeclaration?: ElectricBicycleTechnicalDeclaration;
   }): Promise<ModalityChangeRequest> {
-    const { userId, driverId, requestedModality, requestedVehicle, previousModality } = params;
-    if (!isEnabledRequestModality(requestedModality)) {
+    const {
+      userId,
+      driverId,
+      requestedModality,
+      requestedVehicle,
+      previousModality,
+      electricBicycleTechnicalDeclaration,
+    } = params;
+    if (!isRequestableModality(requestedModality)) {
       throw new Error('Modalidade solicitada não habilitada.');
     }
     if (requestedVehicle.type !== requestedModality) {
@@ -223,6 +275,13 @@ export class ModalityChangeRequestService {
     }
     if (previousModality != null && previousModality === requestedModality) {
       throw new Error('A modalidade solicitada deve ser diferente da aprovada.');
+    }
+    if (requestedModality === 'electric_bicycle') {
+      if (!electricBicycleTechnicalDeclaration) {
+        throw new Error('Declaração técnica da bicicleta elétrica é obrigatória.');
+      }
+    } else if (electricBicycleTechnicalDeclaration) {
+      throw new Error('Declaração técnica não se aplica a esta modalidade.');
     }
 
     const open = await this.listOpenRequestsForUser(userId);
@@ -246,10 +305,15 @@ export class ModalityChangeRequestService {
     if (previousModality && isEnabledRequestModality(previousModality)) {
       payload.previousModality = previousModality;
     }
+    if (requestedModality === 'electric_bicycle' && electricBicycleTechnicalDeclaration) {
+      payload.electricBicycleTechnicalDeclaration = cloneTechnicalDeclarationForRequest(
+        electricBicycleTechnicalDeclaration
+      );
+    }
 
     const f = firestoreApi();
     await f.setDoc(f.doc(REQUEST_COLLECTION, id), payload);
-    return payload as ModalityChangeRequest;
+    return { id, ...(payload as Omit<ModalityChangeRequest, 'id'>) };
   }
 
   async updateDraftVehicleAndRefs(params: {
@@ -258,6 +322,7 @@ export class ModalityChangeRequestService {
     requestedVehicle: RequestedVehicle;
     requestedDocumentRefs: RequestedDocumentRefs;
     expectedVersion: number;
+    electricBicycleTechnicalDeclaration?: ElectricBicycleTechnicalDeclaration;
   }): Promise<void> {
     const f = firestoreApi();
     const current = await this.getRequest(params.requestId);
@@ -267,14 +332,52 @@ export class ModalityChangeRequestService {
     if (current.requestVersion !== params.expectedVersion) {
       throw new Error('Versão da solicitação divergente.');
     }
+    if (!isRequestableModality(params.requestedModality)) {
+      throw new Error('Modalidade solicitada não habilitada.');
+    }
     if (params.requestedVehicle.type !== params.requestedModality) {
       throw new Error('Veículo solicitado inconsistente com a modalidade.');
     }
-    await f.updateDoc(f.doc(REQUEST_COLLECTION, params.requestId), {
+    if (params.requestedModality === 'electric_bicycle') {
+      if (!params.electricBicycleTechnicalDeclaration) {
+        throw new Error('Declaração técnica da bicicleta elétrica é obrigatória.');
+      }
+    }
+
+    const update: Record<string, unknown> = {
       requestedModality: params.requestedModality,
       requestedVehicle: params.requestedVehicle,
       requestedDocumentRefs: params.requestedDocumentRefs,
       requestVersion: params.expectedVersion,
+    };
+    if (params.requestedModality === 'electric_bicycle') {
+      update.electricBicycleTechnicalDeclaration = cloneTechnicalDeclarationForRequest(
+        params.electricBicycleTechnicalDeclaration!
+      );
+    } else {
+      const { deleteField } = require('firebase/firestore');
+      update.electricBicycleTechnicalDeclaration = deleteField();
+    }
+    await f.updateDoc(f.doc(REQUEST_COLLECTION, params.requestId), update);
+  }
+
+  async cancelRequest(params: {
+    requestId: string;
+    expectedVersion: number;
+  }): Promise<void> {
+    const current = await this.getRequest(params.requestId);
+    if (!current) {
+      throw new Error('Solicitação não encontrada.');
+    }
+    if (current.status !== 'draft' && current.status !== 'submitted') {
+      throw new Error('Somente rascunho ou solicitação enviada podem ser cancelados.');
+    }
+    if (current.requestVersion !== params.expectedVersion) {
+      throw new Error('Versão da solicitação divergente.');
+    }
+    const f = firestoreApi();
+    await f.updateDoc(f.doc(REQUEST_COLLECTION, params.requestId), {
+      status: 'cancelled',
     });
   }
 
@@ -331,8 +434,19 @@ export class ModalityChangeRequestService {
     if (current.requestVersion !== params.expectedVersion) {
       throw new Error('Versão da solicitação divergente.');
     }
+    if (!isRequestableModality(current.requestedModality)) {
+      throw new Error('Modalidade solicitada não habilitada.');
+    }
+    if (!isEnabledRequestModality(params.previousModality)) {
+      throw new Error('Modalidade operacional aprovada indisponível.');
+    }
     if (current.requestedModality === params.previousModality) {
       throw new Error('A modalidade solicitada deve ser diferente da aprovada.');
+    }
+    if (current.requestedModality === 'electric_bicycle') {
+      if (!current.electricBicycleTechnicalDeclaration) {
+        throw new Error('Declaração técnica da bicicleta elétrica é obrigatória.');
+      }
     }
     const refsOk = refsCompleteForSubmit(current.requestedModality, current.requestedDocumentRefs || {});
     if (!refsOk.ok) {

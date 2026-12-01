@@ -1,4 +1,4 @@
-/**
+﻿/**
  * M277 — Administrative modality reapproval helpers (local, mocked).
  * Does not call remote Firebase. Function authz classified separately (M270/M275).
  */
@@ -106,7 +106,7 @@ describe('M277 admin modality reapproval helpers', () => {
     expect(dashboard).toMatch(/isAdmin/);
   });
 
-  it('AUI48 M276 courier UI bytes preserved (DriverVehicleScreen unchanged; request service typed for M297)', () => {
+  it('AUI48 M298 courier request UI integrated; ENABLED still excludes electric for operational helpers', () => {
     const { execSync } = require('child_process');
     const screenBlob = execSync('git hash-object src/screens/DriverVehicleScreen.tsx', {
       encoding: 'utf8',
@@ -114,9 +114,9 @@ describe('M277 admin modality reapproval helpers', () => {
     const serviceBlob = execSync('git hash-object src/services/ModalityChangeRequestService.ts', {
       encoding: 'utf8',
     }).trim();
-    expect(screenBlob).toBe('5865d21406cdc810a3cf2416a4fbcf4dcb6eee2d');
-    // M297: RequestModalityType + proposal classification fields; ENABLED still excludes electric.
-    expect(serviceBlob).toBe('7b447678165da0223d7c42e5e528e8ecff772bcf');
+    // M298: electric requestable in courier proposal flow; screen + service allowlisted.
+    expect(screenBlob).toBe('2eee9653d3bde2b83743938221e0b5426f792feb');
+    expect(serviceBlob).toBe('cf971ee8b8a214d93cd7f4afa7c918b751257dfa');
   });
 
   it('AUI51 electric_bicycle not an enabled approval modality for admin helpers', () => {

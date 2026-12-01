@@ -173,17 +173,18 @@ describe('M276 modality request helpers', () => {
     expect(isPreviouslyApprovedCourierStatus('pending')).toBe(false);
   });
 
-  it('C09/C10/C11 rejects foot and electric_bicycle as enabled request modalities', () => {
+  it('C09/C10/C11 rejects foot; electric_bicycle not operational-enabled (M298 requestable separately)', () => {
     expect(isEnabledRequestModality('motorcycle')).toBe(true);
     expect(isEnabledRequestModality('car')).toBe(true);
     expect(isEnabledRequestModality('bicycle')).toBe(true);
     expect(isEnabledRequestModality('electric_bicycle')).toBe(false);
     expect(isEnabledRequestModality('foot')).toBe(false);
+    // M298: proposal flow may select electric_bicycle; direct vehicle save still rejects it.
     expect(shouldUseModalityChangeRequest({
       driverStatus: 'active',
       operationalType: 'motorcycle',
       selectedType: 'electric_bicycle',
-    })).toBe(false);
+    })).toBe(true);
     expect(validateVehicleForm({
       type: 'electric_bicycle',
       brand: 'X',

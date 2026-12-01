@@ -3,6 +3,7 @@ import {
   Alert,
   Image,
   Linking,
+  Pressable,
   ScrollView,
   StyleSheet,
   View,
@@ -20,15 +21,87 @@ import {
   RequestedVehicle,
   SecureDocumentReadResult,
   isEnabledRequestModality,
+  isRequestableModality,
   modalityChangeRequestService,
+  proposalClassificationStatusLabel,
   refsCompleteForSubmit,
   requiredDocumentKeysForModality,
 } from '../services/ModalityChangeRequestService';
+import type { ElectricBicycleTechnicalDeclaration } from '../types/DeliveryDriver';
 import { DeliveryDriver } from '../types/DeliveryDriver';
 import { getCourierDocumentPolicy } from '../utils/courierDocumentPolicy';
 import { UserUtils } from '../utils/UserUtils';
 
+/** Local M283 gate (same semantics as M286); avoids importing DeliveryDriverRegistration into this screen. */
+export function validateRequestElectricDeclaration(
+  raw: ElectricBicycleTechnicalDeclaration | null | undefined
+): string | null {
+  if (!raw || typeof raw !== 'object') {
+    return 'Declaração técnica da bicicleta elétrica é obrigatória.';
+  }
+  for (const key of ['twoWheels', 'pedalAssist', 'noManualPropulsionThrottle'] as const) {
+    if (typeof raw[key] !== 'boolean') {
+      return `Declaração técnica inválida: ${key}.`;
+    }
+  }
+  if (
+    typeof raw.auxiliaryMotorNominalPowerWattsMax !== 'number' ||
+    !Number.isFinite(raw.auxiliaryMotorNominalPowerWattsMax)
+  ) {
+    return 'Potência nominal do motor auxiliar inválida.';
+  }
+  if (
+    typeof raw.electricAssistSpeedLimitKmh !== 'number' ||
+    !Number.isFinite(raw.electricAssistSpeedLimitKmh)
+  ) {
+    return 'Velocidade máxima de assistência elétrica inválida.';
+  }
+  if ('walkAssistModeMaxKmh' in raw && raw.walkAssistModeMaxKmh !== undefined) {
+    if (typeof raw.walkAssistModeMaxKmh !== 'number' || !Number.isFinite(raw.walkAssistModeMaxKmh)) {
+      return 'Limite de assistência a pé inválido.';
+    }
+  }
+  if (raw.twoWheels !== true) return 'A bicicleta elétrica deve ter duas rodas.';
+  if (raw.pedalAssist !== true) return 'Pedal assistido é obrigatório.';
+  if (raw.noManualPropulsionThrottle !== true) {
+    return 'Acelerador manual de propulsão não é permitido nesta modalidade.';
+  }
+  if (
+    raw.auxiliaryMotorNominalPowerWattsMax < 0 ||
+    raw.auxiliaryMotorNominalPowerWattsMax > 1000
+  ) {
+    return 'Potência nominal deve ser no máximo 1000 W.';
+  }
+  if (raw.electricAssistSpeedLimitKmh < 0 || raw.electricAssistSpeedLimitKmh > 32) {
+    return 'Assistência elétrica deve ser no máximo 32 km/h.';
+  }
+  if (
+    raw.walkAssistModeMaxKmh !== undefined &&
+    (raw.walkAssistModeMaxKmh < 0 || raw.walkAssistModeMaxKmh > 6)
+  ) {
+    return 'Assistência a pé deve ser no máximo 6 km/h.';
+  }
+  return null;
+}
+
+function cloneRequestElectricDeclaration(
+  raw: ElectricBicycleTechnicalDeclaration
+): ElectricBicycleTechnicalDeclaration {
+  const out: ElectricBicycleTechnicalDeclaration = {
+    twoWheels: raw.twoWheels,
+    auxiliaryMotorNominalPowerWattsMax: raw.auxiliaryMotorNominalPowerWattsMax,
+    pedalAssist: raw.pedalAssist,
+    electricAssistSpeedLimitKmh: raw.electricAssistSpeedLimitKmh,
+    noManualPropulsionThrottle: raw.noManualPropulsionThrottle,
+  };
+  if (raw.walkAssistModeMaxKmh !== undefined) {
+    out.walkAssistModeMaxKmh = raw.walkAssistModeMaxKmh;
+  }
+  return out;
+}
+
 export type VehicleType = 'motorcycle' | 'car' | 'bicycle';
+export type RequestableVehicleType = VehicleType | 'electric_bicycle';
 
 export type VehicleFormState = {
   type: string;
@@ -51,6 +124,22 @@ export type VehicleOnlyPayload = {
 };
 
 const VEHICLE_TYPES: VehicleType[] = ['motorcycle', 'car', 'bicycle'];
+
+export const emptyTechDeclarationForm = (): {
+  twoWheels: boolean;
+  auxiliaryMotorNominalPowerWattsMax: string;
+  pedalAssist: boolean;
+  electricAssistSpeedLimitKmh: string;
+  noManualPropulsionThrottle: boolean;
+  walkAssistModeMaxKmh: string;
+} => ({
+  twoWheels: false,
+  auxiliaryMotorNominalPowerWattsMax: '',
+  pedalAssist: false,
+  electricAssistSpeedLimitKmh: '',
+  noManualPropulsionThrottle: false,
+  walkAssistModeMaxKmh: '',
+});
 
 export const emptyVehicleForm = (): VehicleFormState => ({
   type: '',
@@ -111,6 +200,76 @@ export const validateVehicleForm = (
   };
 };
 
+/** M298: proposed vehicle for modality_change_requests (includes electric_bicycle; plate optional). */
+export function validateRequestedVehicleForm(
+  form: VehicleFormState
+): { ok: true; vehicle: RequestedVehicle } | { ok: false; message: string } {
+  const type = form.type.trim();
+  const brand = form.brand.trim();
+  const model = form.model.trim();
+  const yearRaw = form.year.trim();
+  const plate = form.plate.trim();
+  const color = form.color.trim();
+
+  if (!isRequestableModality(type)) {
+    return {
+      ok: false,
+      message: 'Tipo de veículo inválido. Use motorcycle, car, bicycle ou electric_bicycle.',
+    };
+  }
+  if (!brand || !model || !yearRaw || !color) {
+    return { ok: false, message: 'Preencha marca, modelo, ano e cor do veículo solicitado.' };
+  }
+  if (type !== 'electric_bicycle' && !plate) {
+    return { ok: false, message: 'Informe a placa do veículo solicitado.' };
+  }
+  const year = Number(yearRaw);
+  if (!Number.isFinite(year) || !Number.isInteger(year) || year < 1900 || year > 2100) {
+    return { ok: false, message: 'Informe um ano válido para o veículo.' };
+  }
+  return {
+    ok: true,
+    vehicle: {
+      type,
+      brand,
+      model,
+      year,
+      plate: type === 'electric_bicycle' ? plate : plate,
+      color,
+    },
+  };
+}
+
+export function parseTechDeclarationForm(raw: {
+  twoWheels: boolean;
+  auxiliaryMotorNominalPowerWattsMax: string;
+  pedalAssist: boolean;
+  electricAssistSpeedLimitKmh: string;
+  noManualPropulsionThrottle: boolean;
+  walkAssistModeMaxKmh: string;
+}): { ok: true; declaration: ElectricBicycleTechnicalDeclaration } | { ok: false; message: string } {
+  const power = Number(raw.auxiliaryMotorNominalPowerWattsMax.trim());
+  const speed = Number(raw.electricAssistSpeedLimitKmh.trim());
+  const walkRaw = raw.walkAssistModeMaxKmh.trim();
+  const declaration: ElectricBicycleTechnicalDeclaration = {
+    twoWheels: raw.twoWheels,
+    auxiliaryMotorNominalPowerWattsMax: power,
+    pedalAssist: raw.pedalAssist,
+    electricAssistSpeedLimitKmh: speed,
+    noManualPropulsionThrottle: raw.noManualPropulsionThrottle,
+  };
+  if (walkRaw !== '') {
+    const walk = Number(walkRaw);
+    if (!Number.isFinite(walk)) {
+      return { ok: false, message: 'Limite de assistência a pé inválido.' };
+    }
+    declaration.walkAssistModeMaxKmh = walk;
+  }
+  const err = validateRequestElectricDeclaration(declaration);
+  if (err) return { ok: false, message: err };
+  return { ok: true, declaration: cloneRequestElectricDeclaration(declaration) };
+}
+
 export const assertDriverOwnership = (
   authUserId: string | undefined,
   driver: DeliveryDriver | null | undefined
@@ -151,8 +310,8 @@ export function shouldUseModalityChangeRequest(params: {
   if (!selected || !operational || selected === operational) {
     return false;
   }
-  // Only enabled product modalities enter the request flow (no foot / electric_bicycle).
-  return isEnabledRequestModality(selected);
+  // Requestable modalities enter the proposal flow (includes electric_bicycle; not operational enable).
+  return isRequestableModality(selected);
 }
 
 type DriverVehicleServicePort = {
@@ -277,11 +436,11 @@ export async function saveVehicleOnlyUpdate(params: {
 }
 
 function formToRequestedVehicle(form: VehicleFormState): RequestedVehicle | null {
-  const validation = validateVehicleForm(form);
-  if (!validation.ok || !isEnabledRequestModality(validation.payload.vehicle.type)) {
+  const validation = validateRequestedVehicleForm(form);
+  if (!validation.ok) {
     return null;
   }
-  return validation.payload.vehicle as RequestedVehicle;
+  return validation.vehicle;
 }
 
 async function writeEphemeralPdfAndOpen(base64: string): Promise<string> {
@@ -313,11 +472,29 @@ export const DriverVehicleScreen = () => {
   const [operationalType, setOperationalType] = useState<string>('');
   const [activeRequest, setActiveRequest] = useState<ModalityChangeRequest | null>(null);
   const [draftRefs, setDraftRefs] = useState<RequestedDocumentRefs>({});
+  const [techDecl, setTechDecl] = useState(emptyTechDeclarationForm());
   const [viewer, setViewer] = useState<SecureDocumentReadResult | null>(null);
   const [viewerBusy, setViewerBusy] = useState(false);
   const tempPdfPathRef = useRef<string | null>(null);
   const mountedAuthRef = useRef<string | null>(null);
   const submitLockRef = useRef(false);
+  const cancelLockRef = useRef(false);
+
+  const hydrateTechDecl = useCallback((decl?: ElectricBicycleTechnicalDeclaration) => {
+    if (!decl) {
+      setTechDecl(emptyTechDeclarationForm());
+      return;
+    }
+    setTechDecl({
+      twoWheels: !!decl.twoWheels,
+      auxiliaryMotorNominalPowerWattsMax: String(decl.auxiliaryMotorNominalPowerWattsMax ?? ''),
+      pedalAssist: !!decl.pedalAssist,
+      electricAssistSpeedLimitKmh: String(decl.electricAssistSpeedLimitKmh ?? ''),
+      noManualPropulsionThrottle: !!decl.noManualPropulsionThrottle,
+      walkAssistModeMaxKmh:
+        decl.walkAssistModeMaxKmh !== undefined ? String(decl.walkAssistModeMaxKmh) : '',
+    });
+  }, []);
 
   const clearViewerResources = useCallback(async () => {
     setViewer(null);
@@ -344,6 +521,7 @@ export const DriverVehicleScreen = () => {
     setOperationalType('');
     setActiveRequest(null);
     setDraftRefs({});
+    setTechDecl(emptyTechDeclarationForm());
     await clearViewerResources();
 
     try {
@@ -367,12 +545,26 @@ export const DriverVehicleScreen = () => {
         null;
       setActiveRequest(preferred);
       setDraftRefs(preferred?.requestedDocumentRefs || {});
+      if (preferred?.requestedModality === 'electric_bicycle') {
+        if (preferred.status === 'draft') {
+          const rv = preferred.requestedVehicle;
+          setForm({
+            type: preferred.requestedModality,
+            brand: String(rv?.brand ?? ''),
+            model: String(rv?.model ?? ''),
+            year: rv?.year != null ? String(rv.year) : '',
+            plate: String(rv?.plate ?? ''),
+            color: String(rv?.color ?? ''),
+          });
+        }
+        hydrateTechDecl(preferred.electricBicycleTechnicalDeclaration);
+      }
     } catch {
       setLoadError('Não foi possível carregar os dados do veículo.');
     } finally {
       setLoading(false);
     }
-  }, [authUserId, clearViewerResources, driverService, requestService]);
+  }, [authUserId, clearViewerResources, driverService, hydrateTechDecl, requestService]);
 
   useEffect(() => {
     void loadVehicle();
@@ -393,6 +585,7 @@ export const DriverVehicleScreen = () => {
     operationalType,
     selectedType: form.type,
   });
+  const requestingElectric = form.type.trim() === 'electric_bicycle';
 
   const handleSave = async () => {
     setSaving(true);
@@ -421,15 +614,21 @@ export const DriverVehicleScreen = () => {
     }
   };
 
+  const resolveElectricDeclaration = (): ElectricBicycleTechnicalDeclaration | undefined => {
+    if (form.type.trim() !== 'electric_bicycle') return undefined;
+    const parsed = parseTechDeclarationForm(techDecl);
+    if (!parsed.ok) {
+      throw new Error(parsed.message);
+    }
+    return parsed.declaration;
+  };
+
   const ensureDraftRequest = async (): Promise<ModalityChangeRequest> => {
     if (!authUserId || !boundDriverId) {
       throw new Error('Sessão inválida.');
     }
-    if (!isEnabledRequestModality(form.type.trim())) {
-      throw new Error('Selecione motorcycle, car ou bicycle.');
-    }
-    if (form.type.trim() === 'electric_bicycle') {
-      throw new Error('Bicicleta elétrica não está disponível nesta solicitação.');
+    if (!isRequestableModality(form.type.trim())) {
+      throw new Error('Selecione motorcycle, car, bicycle ou electric_bicycle.');
     }
     const vehicle = formToRequestedVehicle(form);
     if (!vehicle) {
@@ -438,8 +637,14 @@ export const DriverVehicleScreen = () => {
     if (!isEnabledRequestModality(operationalType)) {
       throw new Error('Modalidade operacional aprovada indisponível.');
     }
+    const declaration = resolveElectricDeclaration();
 
     if (activeRequest?.status === 'draft') {
+      if (activeRequest.requestedModality !== vehicle.type) {
+        throw new Error(
+          'Cancele o rascunho atual antes de alterar a modalidade solicitada.'
+        );
+      }
       return activeRequest;
     }
     if (activeRequest && (activeRequest.status === 'submitted' || activeRequest.status === 'in_review')) {
@@ -452,6 +657,7 @@ export const DriverVehicleScreen = () => {
       requestedModality: form.type.trim() as RequestModalityType,
       requestedVehicle: vehicle,
       previousModality: operationalType as RequestModalityType,
+      electricBicycleTechnicalDeclaration: declaration,
     });
     setActiveRequest(created);
     setDraftRefs({});
@@ -479,6 +685,7 @@ export const DriverVehicleScreen = () => {
       if (!vehicle) {
         throw new Error('Preencha o veículo solicitado antes do upload.');
       }
+      const declaration = resolveElectricDeclaration();
       const entry = await requestService.uploadDraftDocument({
         userId: authUserId,
         requestId: draft.id,
@@ -497,6 +704,7 @@ export const DriverVehicleScreen = () => {
         requestedVehicle: vehicle,
         requestedDocumentRefs: nextRefs,
         expectedVersion: draft.requestVersion,
+        electricBicycleTechnicalDeclaration: declaration,
       });
       const refreshed = await requestService.getRequest(draft.id);
       setActiveRequest(refreshed);
@@ -523,6 +731,7 @@ export const DriverVehicleScreen = () => {
       if (!vehicle) {
         throw new Error('Preencha o veículo solicitado.');
       }
+      const declaration = resolveElectricDeclaration();
       const refs = draft.requestedDocumentRefs || draftRefs;
       const complete = refsCompleteForSubmit(vehicle.type, refs);
       if (!complete.ok) {
@@ -534,18 +743,36 @@ export const DriverVehicleScreen = () => {
         requestedVehicle: vehicle,
         requestedDocumentRefs: refs,
         expectedVersion: draft.requestVersion,
+        electricBicycleTechnicalDeclaration: declaration,
       });
+      const afterUpdate = await requestService.getRequest(draft.id);
+      if (!afterUpdate || afterUpdate.status !== 'draft') {
+        throw new Error('Rascunho indisponível após atualização. Não declare sucesso.');
+      }
       await requestService.submitDraft({
-        requestId: draft.id,
+        requestId: afterUpdate.id,
         previousModality: operationalType as RequestModalityType,
-        expectedVersion: draft.requestVersion,
+        expectedVersion: afterUpdate.requestVersion,
       });
-      const refreshed = await requestService.getRequest(draft.id);
+      const refreshed = await requestService.getRequest(afterUpdate.id);
+      if (!refreshed || refreshed.status !== 'submitted') {
+        Alert.alert(
+          'Estado indeterminado',
+          'Não foi possível confirmar o envio. Recarregue antes de tentar novamente.'
+        );
+        await loadVehicle();
+        return;
+      }
       setActiveRequest(refreshed);
-      setDraftRefs(refreshed?.requestedDocumentRefs || refs);
+      setDraftRefs(refreshed.requestedDocumentRefs || refs);
       // Restore form type display to approved operational modality (do not claim requested as operational).
       setForm((prev) => ({ ...prev, type: operationalType }));
-      Alert.alert('Solicitação enviada', 'Aguardando análise administrativa. Você continua na modalidade aprovada.');
+      Alert.alert(
+        'Solicitação enviada',
+        vehicle.type === 'electric_bicycle'
+          ? 'Proposta elétrica enviada para classificação administrativa. A modalidade operacional aprovada permanece inalterada.'
+          : 'Aguardando análise administrativa. Você continua na modalidade aprovada.'
+      );
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Não foi possível enviar a solicitação.';
       Alert.alert('Erro', message);
@@ -553,6 +780,58 @@ export const DriverVehicleScreen = () => {
       setRequestBusy(false);
       submitLockRef.current = false;
     }
+  };
+
+  const handleCancelRequest = async () => {
+    if (cancelLockRef.current || requestBusy || !activeRequest) return;
+    if (activeRequest.status !== 'draft' && activeRequest.status !== 'submitted') {
+      Alert.alert('Cancelamento', 'Esta solicitação não pode ser cancelada.');
+      return;
+    }
+    Alert.alert(
+      'Cancelar solicitação',
+      'Confirma o cancelamento? A modalidade operacional aprovada não será alterada.',
+      [
+        { text: 'Não', style: 'cancel' },
+        {
+          text: 'Cancelar solicitação',
+          style: 'destructive',
+          onPress: () => {
+            void (async () => {
+              if (cancelLockRef.current) return;
+              cancelLockRef.current = true;
+              setRequestBusy(true);
+              try {
+                await requestService.cancelRequest({
+                  requestId: activeRequest.id,
+                  expectedVersion: activeRequest.requestVersion,
+                });
+                const refreshed = await requestService.getRequest(activeRequest.id);
+                if (!refreshed || refreshed.status !== 'cancelled') {
+                  Alert.alert(
+                    'Estado indeterminado',
+                    'Não confirme sucesso. Recarregue e verifique o estado autoritativo.'
+                  );
+                  await loadVehicle();
+                  return;
+                }
+                setActiveRequest(null);
+                setDraftRefs({});
+                setTechDecl(emptyTechDeclarationForm());
+                setForm((prev) => ({ ...prev, type: operationalType }));
+                Alert.alert('Cancelada', 'Solicitação cancelada. Modalidade operacional preservada.');
+              } catch (err) {
+                const message = err instanceof Error ? err.message : 'Falha ao cancelar.';
+                Alert.alert('Erro', message);
+              } finally {
+                setRequestBusy(false);
+                cancelLockRef.current = false;
+              }
+            })();
+          },
+        },
+      ]
+    );
   };
 
   const handleViewSecureDoc = async (docKey: 'cnhImage' | 'vehicleDocument' | 'insurance') => {
@@ -641,10 +920,15 @@ export const DriverVehicleScreen = () => {
             Motivo da rejeição: {activeRequest.rejectionReason}
           </Text>
         ) : null}
+        {activeRequest?.requestedModality === 'electric_bicycle' ? (
+          <Text style={styles.hint} testID="proposal-classification-status">
+            {proposalClassificationStatusLabel(activeRequest.electricBicycleProposalClassification)}
+          </Text>
+        ) : null}
 
         <TextInput
           mode="outlined"
-          label="Tipo (motorcycle, car, bicycle)"
+          label="Tipo (motorcycle, car, bicycle, electric_bicycle)"
           value={form.type}
           onChangeText={(type) => setForm((prev) => ({ ...prev, type }))}
           style={styles.input}
@@ -676,9 +960,15 @@ export const DriverVehicleScreen = () => {
           keyboardType="numeric"
           testID="vehicle-year"
         />
+        {requestingElectric ? (
+          <Text style={styles.hint} testID="electric-plate-optional">
+            Placa não é obrigatória para bicicleta elétrica. CPF e selfie cadastrais são reutilizados;
+            sem comprovante de residência nesta solicitação.
+          </Text>
+        ) : null}
         <TextInput
           mode="outlined"
-          label="Placa"
+          label={requestingElectric ? 'Placa (opcional)' : 'Placa'}
           value={form.plate}
           onChangeText={(plate) => setForm((prev) => ({ ...prev, plate }))}
           style={styles.input}
@@ -695,24 +985,121 @@ export const DriverVehicleScreen = () => {
         />
 
         {!modalityChangeMode ? (
-          <Button
-            mode="contained"
-            onPress={() => void handleSave()}
-            loading={saving}
-            disabled={saving || requestBusy}
-            style={styles.saveBtn}
-            testID="vehicle-save"
-          >
-            Salvar veículo
-          </Button>
+          <>
+            <Button
+              mode="contained"
+              onPress={() => void handleSave()}
+              loading={saving}
+              disabled={saving || requestBusy}
+              style={styles.saveBtn}
+              testID="vehicle-save"
+            >
+              Salvar veículo
+            </Button>
+            {activeRequest &&
+            (activeRequest.status === 'submitted' ||
+              activeRequest.status === 'in_review' ||
+              activeRequest.status === 'draft') ? (
+              <View style={styles.requestBox} testID="active-request-tracking">
+                <Text style={styles.sectionLabel}>
+                  Solicitação em andamento: {activeRequest.requestedModality} · {activeRequest.status}
+                </Text>
+                {activeRequest.requestedModality === 'electric_bicycle' ? (
+                  <Text style={styles.hint} testID="tracking-proposal-classification">
+                    {proposalClassificationStatusLabel(
+                      activeRequest.electricBicycleProposalClassification
+                    )}
+                  </Text>
+                ) : null}
+                <Text style={styles.hint}>
+                  A modalidade operacional aprovada permanece {operationalType || '—'}.
+                </Text>
+                {activeRequest.status === 'draft' || activeRequest.status === 'submitted' ? (
+                  <Button
+                    mode="outlined"
+                    loading={requestBusy}
+                    disabled={requestBusy}
+                    onPress={() => void handleCancelRequest()}
+                    style={styles.requestBtn}
+                    testID="cancel-modality-request-tracking"
+                  >
+                    Cancelar solicitação
+                  </Button>
+                ) : null}
+              </View>
+            ) : null}
+          </>
         ) : (
           <View style={styles.requestBox} testID="modality-request-panel">
             <Text style={styles.sectionLabel}>MODALIDADE SOLICITADA: {form.type.trim()}</Text>
             <Text style={styles.hint}>
-              Documentos exigidos pela política atual
-              {insuranceOptional ? ' (seguro opcional)' : ''}. Upload ocorre somente após criar o
-              rascunho da solicitação.
+              {requestingElectric
+                ? 'Proposta elétrica: declaração técnica obrigatória; CNH/documento veicular não exigidos; seguro opcional. Classificação administrativa ≠ ativação operacional.'
+                : `Documentos exigidos pela política atual${insuranceOptional ? ' (seguro opcional)' : ''}. Upload ocorre somente após criar o rascunho da solicitação.`}
             </Text>
+
+            {requestingElectric ? (
+              <View testID="electric-tech-declaration">
+                <Text style={styles.sectionLabel}>Declaração técnica (CONTRAN 996/2023)</Text>
+                <Text style={styles.hint}>
+                  Informe os dados reais do veículo. Conformidade não é marcada automaticamente.
+                </Text>
+                {(
+                  [
+                    ['twoWheels', 'Duas rodas'],
+                    ['pedalAssist', 'Pedal assistido'],
+                    ['noManualPropulsionThrottle', 'Sem acelerador de propulsão manual'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <Pressable
+                    key={key}
+                    style={styles.toggleRow}
+                    onPress={() =>
+                      setTechDecl((prev) => ({ ...prev, [key]: !prev[key] }))
+                    }
+                    testID={`tech-toggle-${key}`}
+                  >
+                    <Text style={styles.hint}>
+                      {techDecl[key] ? `✓ ${label}` : label}
+                    </Text>
+                  </Pressable>
+                ))}
+                <TextInput
+                  mode="outlined"
+                  label="Potência nominal do motor auxiliar (W, máx. 1000)"
+                  value={techDecl.auxiliaryMotorNominalPowerWattsMax}
+                  onChangeText={(auxiliaryMotorNominalPowerWattsMax) =>
+                    setTechDecl((prev) => ({ ...prev, auxiliaryMotorNominalPowerWattsMax }))
+                  }
+                  style={styles.input}
+                  keyboardType="numeric"
+                  testID="tech-power-watts"
+                />
+                <TextInput
+                  mode="outlined"
+                  label="Velocidade máx. assistência (km/h, máx. 32)"
+                  value={techDecl.electricAssistSpeedLimitKmh}
+                  onChangeText={(electricAssistSpeedLimitKmh) =>
+                    setTechDecl((prev) => ({ ...prev, electricAssistSpeedLimitKmh }))
+                  }
+                  style={styles.input}
+                  keyboardType="numeric"
+                  testID="tech-assist-speed"
+                />
+                <TextInput
+                  mode="outlined"
+                  label="Assistência a pé (km/h, máx. 6, opcional)"
+                  value={techDecl.walkAssistModeMaxKmh}
+                  onChangeText={(walkAssistModeMaxKmh) =>
+                    setTechDecl((prev) => ({ ...prev, walkAssistModeMaxKmh }))
+                  }
+                  style={styles.input}
+                  keyboardType="numeric"
+                  testID="tech-walk-assist"
+                />
+              </View>
+            ) : null}
+
             {requiredDocumentKeysForModality(form.type.trim() as RequestModalityType).map((key) => (
               <Button
                 key={key}
@@ -746,6 +1133,19 @@ export const DriverVehicleScreen = () => {
             >
               Solicitar mudança de modalidade
             </Button>
+            {activeRequest &&
+            (activeRequest.status === 'draft' || activeRequest.status === 'submitted') ? (
+              <Button
+                mode="outlined"
+                loading={requestBusy}
+                disabled={requestBusy}
+                onPress={() => void handleCancelRequest()}
+                style={styles.requestBtn}
+                testID="cancel-modality-request"
+              >
+                Cancelar solicitação
+              </Button>
+            ) : null}
           </View>
         )}
 
@@ -826,6 +1226,11 @@ const styles = StyleSheet.create({
   input: { marginBottom: 12, backgroundColor: '#fff' },
   saveBtn: { marginTop: 8, marginBottom: 8, borderRadius: 10 },
   requestBtn: { marginBottom: 8 },
+  toggleRow: {
+    paddingVertical: 8,
+    paddingHorizontal: 4,
+    marginBottom: 4,
+  },
   requestBox: {
     marginTop: 8,
     marginBottom: 12,
