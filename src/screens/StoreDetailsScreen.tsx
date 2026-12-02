@@ -66,6 +66,7 @@ export function StoreDetailsScreen() {
       await addItem({
         productId: product.id,
         productName: product.nome,
+        tempoPreparacao: product.tempoPreparacao,
         price: product.preco,
         quantity: 1,
         storeId: product.producerId,
