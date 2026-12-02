@@ -173,21 +173,11 @@ export default function CheckoutScreen() {
     }
 
     if (paymentMethod === 'creditCard' && !ENABLE_STRIPE) {
-      // Validar cartão de crédito (fluxo legado sem PaymentSheet)
-      if (!cardNumber || !cardholderName || !expirationDate || !cvv) {
-        Alert.alert('Erro', 'Por favor, preencha todos os dados do cartão');
-        return;
-      }
-
-      if (cardNumber.replace(/\s/g, '').length !== 16) {
-        Alert.alert('Erro', 'Número do cartão inválido');
-        return;
-      }
-
-      if (cvv.length < 3) {
-        Alert.alert('Erro', 'Código de segurança inválido');
-        return;
-      }
+      Alert.alert(
+        'Pagamento com cartão indisponível',
+        'O fluxo legado de cartão foi desativado. Ative o pagamento Stripe (PaymentSheet) ou use PIX quando disponível.'
+      );
+      return;
     }
 
     if (!user) {
