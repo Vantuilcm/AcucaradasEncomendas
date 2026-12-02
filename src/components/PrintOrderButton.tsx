@@ -6,6 +6,14 @@ import * as Sharing from 'expo-sharing';
 import { Order } from '../types/Order';
 import { formatCurrency } from '../utils/formatters';
 
+const parseLocalScheduledDate = (dateStr: string): Date => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (match) {
+    return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  }
+  return new Date(dateStr);
+};
+
 interface PrintOrderButtonProps {
   order: Order;
   compact?: boolean;
@@ -43,7 +51,7 @@ export const PrintOrderButton = ({ order, compact = false }: PrintOrderButtonPro
     // Informações de agendamento (se existir)
     let scheduledInfoHTML = '';
     if (order.isScheduledOrder && order.scheduledDelivery) {
-      const scheduledDate = new Date(order.scheduledDelivery.date);
+      const scheduledDate = parseLocalScheduledDate(order.scheduledDelivery.date);
       const formattedDate = scheduledDate.toLocaleDateString('pt-BR', {
         day: '2-digit',
         month: '2-digit',

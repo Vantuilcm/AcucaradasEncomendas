@@ -25,6 +25,14 @@ import { formatCurrency } from '../utils/formatters';
 import { Ionicons } from '@expo/vector-icons';
 import { UserUtils } from '../utils/UserUtils';
 
+const parseLocalScheduledDate = (dateStr: string): Date => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (match) {
+    return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  }
+  return new Date(dateStr);
+};
+
 export function OrdersScreen() {
   const theme = useTheme();
   const navigation = useNavigation<MainTabNavigationProp<'Orders'>>();
@@ -282,7 +290,7 @@ export function OrdersScreen() {
                       <Ionicons name="calendar" size={16} color="#FF69B4" />
                       <Text style={styles.scheduledText}>
                         Agendado para{' '}
-                        {new Date(order.scheduledDelivery.date).toLocaleDateString('pt-BR')}
+                        {parseLocalScheduledDate(order.scheduledDelivery.date).toLocaleDateString('pt-BR')}
                       </Text>
                     </View>
                   )}

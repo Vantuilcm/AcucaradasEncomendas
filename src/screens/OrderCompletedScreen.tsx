@@ -9,6 +9,14 @@ import { formatCurrency } from '../utils/formatters';
 import { Ionicons } from '@expo/vector-icons';
 import { PrintOrderButton } from '../components/PrintOrderButton';
 
+const parseLocalScheduledDate = (dateStr: string): Date => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (match) {
+    return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  }
+  return new Date(dateStr);
+};
+
 export default function OrderCompletedScreen() {
   const theme = useTheme();
   const navigation = useNavigation<StackNavigationProp<RootStackParamList, 'OrderCompleted'>>();
@@ -95,7 +103,7 @@ export default function OrderCompletedScreen() {
                     style={styles.infoIcon}
                   />
                   <Text style={styles.infoText}>
-                    {new Date(order.scheduledDelivery.date).toLocaleDateString('pt-BR', {
+                    {parseLocalScheduledDate(order.scheduledDelivery.date).toLocaleDateString('pt-BR', {
                       day: '2-digit',
                       month: '2-digit',
                       year: 'numeric',

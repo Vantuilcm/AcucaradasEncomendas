@@ -21,6 +21,14 @@ import { usePermissions } from '../hooks/usePermissions';
 type OrderDetailsNavigationProp = StackNavigationProp<RootStackParamList, 'OrderDetails'>;
 type OrderDetailsRouteProp = RouteProp<RootStackParamList, 'OrderDetails'>;
 
+const parseLocalScheduledDate = (dateStr: string): Date => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (match) {
+    return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  }
+  return new Date(dateStr);
+};
+
 export function OrderDetailsScreen() {
   const { theme } = useAppTheme();
   const navigation = useNavigation<OrderDetailsNavigationProp>();
@@ -240,7 +248,7 @@ export function OrderDetailsScreen() {
                       style={styles.infoIcon}
                     />
                     <Text style={styles.infoText}>
-                      {new Date(order.scheduledDelivery.date).toLocaleDateString('pt-BR', {
+                      {parseLocalScheduledDate(order.scheduledDelivery.date).toLocaleDateString('pt-BR', {
                         day: '2-digit',
                         month: '2-digit',
                         year: 'numeric',
