@@ -119,6 +119,7 @@ export default function ProductDetailScreen() {
         productId: product.id,
         name: product.nome || product.name || 'Produto',
         producerId: product.producerId,
+        tempoPreparacao: product.tempoPreparacao,
         price: product.preco ?? product.price ?? 0,
         quantity: 1,
         image:
