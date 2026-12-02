@@ -14,7 +14,9 @@ import { ErrorBoundary } from './core/monitoring/ErrorBoundary';
 import { StripeProvider } from '@stripe/stripe-react-native';
 import { Provider as PaperProvider } from 'react-native-paper';
 import { STRIPE_PUBLISHABLE_KEY } from './config/stripe';
+import { OneSignal } from 'react-native-onesignal';
 import { initOneSignal } from './config/onesignal';
+import { UserUtils } from './utils/UserUtils';
 
 function resolveAuthUid(user: any): string | null {
   if (!user) return null;
@@ -23,29 +25,76 @@ function resolveAuthUid(user: any): string | null {
 }
 
 /**
- * A01_017 — Minimal auth-gated OneSignal bootstrap.
- * Renders nothing. Calls initOneSignal once per app lifecycle after Auth is ready.
- * Does not mount the full notifications hook; initOneSignal owns the native permission request.
+ * A01_017 — Minimal auth-gated OneSignal bootstrap + M3/M18 identity lifecycle & courier push opt-in.
+ * Renders nothing. Calls initOneSignal once per app lifecycle after Auth is ready,
+ * then binds OneSignal.login(uid) / OneSignal.logout() and courier opt-in.
  */
 export function OneSignalAuthInit() {
   const { user, loading, profileLoading, isReady } = useAuth();
+  const userId = resolveAuthUid(user);
+  const userRole = UserUtils.getUserRole(user);
   const didInitRef = useRef(false);
+  const lastBoundUidRef = useRef<string | null>(null);
+  const lastSyncedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (didInitRef.current) return;
     if (!isReady || loading || profileLoading) return;
-    if (!resolveAuthUid(user)) return;
 
-    didInitRef.current = true;
-    try {
-      initOneSignal();
-    } catch (error) {
-      console.warn('[ONESIGNAL_AUTH_INIT] non-fatal init failure');
-      if (__DEV__) {
-        console.warn(error);
+    if (!didInitRef.current) {
+      if (!userId) return;
+      didInitRef.current = true;
+      try {
+        initOneSignal();
+      } catch (error) {
+        console.warn('[ONESIGNAL_AUTH_INIT] non-fatal init failure');
+        if (__DEV__) {
+          console.warn(error);
+        }
+        return;
       }
     }
-  }, [user, loading, profileLoading, isReady]);
+
+    const syncKey = userId ? `${userId}:${userRole || ''}` : 'LOGGED_OUT';
+    if (lastSyncedKeyRef.current === syncKey) {
+      return;
+    }
+
+    let cancelled = false;
+    const syncOneSignalIdentity = async () => {
+      try {
+        if (userId) {
+          if (lastBoundUidRef.current && lastBoundUidRef.current !== userId) {
+            await OneSignal.logout();
+            if (cancelled) return;
+          }
+          await OneSignal.login(userId);
+          if (cancelled) return;
+          if (userRole === 'entregador') {
+            await OneSignal.User.pushSubscription.optIn();
+            if (cancelled) return;
+          }
+          lastBoundUidRef.current = userId;
+          lastSyncedKeyRef.current = syncKey;
+          console.log('[ONESIGNAL_IDENTITY_LOGIN_OK]');
+        } else {
+          await OneSignal.logout();
+          if (cancelled) return;
+          lastBoundUidRef.current = null;
+          lastSyncedKeyRef.current = syncKey;
+          console.log('[ONESIGNAL_IDENTITY_LOGOUT_OK]');
+        }
+      } catch (error) {
+        if (cancelled) return;
+        console.error('[ONESIGNAL_IDENTITY_SYNC_FAILED]', error);
+        Sentry.captureException(error);
+      }
+    };
+
+    void syncOneSignalIdentity();
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, userRole, loading, profileLoading, isReady]);
 
   return null;
 }
