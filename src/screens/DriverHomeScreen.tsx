@@ -197,7 +197,15 @@ export function DriverHomeScreen() {
 
     try {
       // Usa o novo método atômico para blindar corrida fantasma/concorrência
-      await orderService.acceptOrderAtomic(order.id, authGate.payload);
+      const acceptedOrder = await orderService.acceptOrderAtomic(order.id, authGate.payload);
+
+      setAvailableOrders(previousOrders =>
+        previousOrders.filter(existingOrder => existingOrder.id !== acceptedOrder.id)
+      );
+      setActiveOrders(previousOrders => [
+        acceptedOrder,
+        ...previousOrders.filter(existingOrder => existingOrder.id !== acceptedOrder.id),
+      ]);
       
       Alert.alert('Sucesso', 'Entrega aceita! Vá até a loja para retirar.');
     } catch (error: any) {
