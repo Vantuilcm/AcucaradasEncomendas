@@ -1,4 +1,4 @@
-import { dbFunctions } from '../config/firebase';
+import { auth, dbFunctions } from '../config/firebase';
 const f = dbFunctions;
 import { Product, ProductFilter, ProductStats } from '../types/Product';
 import { loggingService } from './LoggingService';
@@ -50,12 +50,17 @@ export class ProductService {
         throw new Error('Pelo menos uma imagem é obrigatória');
       }
 
+      const ownerId = auth?.currentUser?.uid;
+      if (typeof ownerId !== 'string' || !ownerId || ownerId.trim() !== ownerId || (dados.producerId !== undefined && dados.producerId !== ownerId)) {
+        throw new Error('Identidade do produtor invalida');
+      }
       // Criar referência para novo documento com auto-id seguro no Firestore v9
       const docRef = f.doc(f.collection(this.collectionName));
 
       // Preparar dados do produto
       const novoProduto: Product = {
         id: docRef.id,
+        producerId: ownerId,
         nome: dados.nome,
         descricao: dados.descricao || '',
         preco: dados.preco,
@@ -77,6 +82,9 @@ export class ProductService {
 
       // Salvar no Firestore com sanitização de undefined
       const payloadSanitizado = cleanUndefinedFields(novoProduto);
+      if (auth?.currentUser?.uid !== ownerId) {
+        throw new Error('Identidade do produtor alterada');
+      }
       await f.setDoc(docRef, payloadSanitizado as any);
       loggingService.info('Produto criado com sucesso', { id: novoProduto.id });
 
