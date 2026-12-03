@@ -58,7 +58,7 @@ export function ScheduledOrdersScreen() {
   const theme = useTheme();
   const navigation = useNavigation();
   const { user } = useAuth();
-  const { isEntregador } = usePermissions();
+  const { isEntregador, isProdutor, isAdmin } = usePermissions();
   const [orders, setOrders] = useState<Order[]>([]);
   const [filteredOrders, setFilteredOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
@@ -93,7 +93,8 @@ export function ScheduledOrdersScreen() {
       const orderService = OrderService.getInstance();
       const filters = { isScheduled: true };
       const userId = (user as any)?.id || (user as any)?.uid;
-      if (!userId) {
+      const uid = (user as any)?.uid;
+      if (typeof userId !== 'string' || !userId.trim() || userId !== userId.trim() || (uid && uid !== userId)) {
         throw new Error('Usuário não autenticado');
       }
 
@@ -105,6 +106,10 @@ export function ScheduledOrdersScreen() {
           throw new Error('Entregador não encontrado');
         }
         ordersData = await orderService.getOrdersByDeliveryDriver(driver.id, filters);
+      } else if (isAdmin) {
+        ordersData = (await orderService.getOrders()).filter(order => order.isScheduledOrder && !!order.scheduledDelivery);
+      } else if (isProdutor) {
+        ordersData = (await orderService.getProducerOrders(userId)).filter(order => order.isScheduledOrder && !!order.scheduledDelivery);
       } else {
         ordersData = await orderService.getUserOrders(userId, filters);
       }
