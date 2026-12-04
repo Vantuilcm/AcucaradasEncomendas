@@ -13,6 +13,22 @@ export class StoreService {
     return uid;
   }
 
+  async getStoreById(storeId: string): Promise<Store | null> {
+    if (typeof storeId !== 'string' || !storeId || storeId.trim() !== storeId || storeId.includes('/') || storeId === 'default_store') {
+      throw new Error('Identidade da loja invalida');
+    }
+    const snapshot = await f.getDoc(f.doc(this.collectionName, storeId));
+    if (!snapshot.exists()) return null;
+    const data = snapshot.data();
+    if (snapshot.id !== storeId || !data) throw new Error('Documento da loja invalido');
+    const owner = data.producerId;
+    if (typeof owner !== 'string' || !owner || owner.trim() !== owner || owner === 'default_producer' ||
+        ['ownerId', 'userId'].some(key => data[key] !== undefined && data[key] !== owner)) {
+      throw new Error('Identidade do proprietario invalida');
+    }
+    return { ...data, id: snapshot.id, producerId: owner } as Store;
+  }
+
   async getStoreByProducerId(producerId: string): Promise<Store | null> {
     try {
       const uid = producerId || this.getAuthUid();

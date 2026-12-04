@@ -23,12 +23,18 @@ export function StoreDetailsScreen() {
   const route = useRoute<StoreDetailsRouteProp>();
   const { storeId, storeName } = route.params || {};
 
-  const [store, setStore] = useState<Store | null>(null);
-  const [products, setProducts] = useState<Product[]>([]);
+  const [loadedStore, setStore] = useState<Store | null>(null);
+  const [loadedProducts, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadedStoreId, setLoadedStoreId] = useState<string | null>(null);
   const [activeCategory, setActiveCategory] = useState<string>('Todos');
 
   useEffect(() => {
+    let active = true;
+    setStore(null);
+    setProducts([]);
+    setLoadedStoreId(null);
+    setActiveCategory('Todos');
     const loadStoreData = async () => {
       if (!storeId) {
         setLoading(false);
@@ -38,22 +44,25 @@ export function StoreDetailsScreen() {
         setLoading(true);
         const storeService = new StoreService();
         const productService = ProductService.getInstance();
-
-        const [storeData, productsData] = await Promise.all([
-          storeService.getStoreByProducerId(storeId),
-          productService.listarProdutos({ producerId: storeId } as any)
-        ]);
-
+        const storeData = await storeService.getStoreById(storeId);
+        if (!active || !storeData) return;
+        const productsData = await productService.listarProdutos({ producerId: storeData.producerId });
+        if (!active) return;
         setStore(storeData);
         setProducts(productsData || []);
+        setLoadedStoreId(storeId);
       } catch (error) {
-        console.error('Erro ao carregar dados da loja:', error);
+        if (active) console.error('Erro ao carregar dados da loja:', error);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
     loadStoreData();
+    return () => { active = false; };
   }, [storeId]);
+
+  const store = loadedStoreId === storeId ? loadedStore : null;
+  const products = loadedStoreId === storeId ? loadedProducts : [];
 
   const categories = ['Todos', ...Array.from(new Set(products.map(p => p.categoria || 'Outros')))];
   

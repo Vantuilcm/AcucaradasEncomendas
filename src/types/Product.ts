@@ -80,6 +80,7 @@ export interface ProductReview {
 }
 
 export interface ProductFilter {
+  producerId?: string;
   categoria?: string;
   disponivel?: boolean;
   destacado?: boolean;

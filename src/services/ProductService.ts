@@ -141,8 +141,16 @@ export class ProductService {
    */
   public async listarProdutos(filtro?: ProductFilter): Promise<Product[]> {
     try {
+      const scoped = filtro != null && 'producerId' in filtro;
+      const ownerId = scoped ? filtro?.producerId : undefined;
+      if (scoped && (typeof ownerId !== 'string' || !ownerId || ownerId.trim() !== ownerId || ownerId === 'default_producer')) {
+        throw new Error('Identidade do produtor invalida');
+      }
       const produtosRef = f.collection(this.collectionName);
       let q = f.query(produtosRef);
+      if (scoped) {
+        q = f.query(q, f.where('producerId', '==', ownerId));
+      }
 
       if (filtro) {
         if (filtro.categoria) {
@@ -168,7 +176,10 @@ export class ProductService {
       const querySnapshot = await f.getDocs(q);
       const produtos: Product[] = [];
       querySnapshot.docs.forEach((doc: any) => {
-        produtos.push({ id: doc.id, ...(doc.data() as any) } as Product);
+        const data = doc.data() as any;
+        if (!scoped || data?.producerId === ownerId) {
+          produtos.push({ id: doc.id, ...data } as Product);
+        }
       });
 
       return produtos;
