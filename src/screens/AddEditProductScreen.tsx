@@ -259,6 +259,8 @@ export function AddEditProductScreen() {
           setLoading(false);
           return;
         }
+        delete payload.estoque;
+        delete payload.temEstoque;
         await productService.atualizarProduto(product.id, payload);
       } else {
         await productService.criarProduto(payload);
