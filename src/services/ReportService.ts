@@ -253,8 +253,8 @@ export class ReportService {
 
     const history: ProducerWalletHistoryItem[] = (querySnapshot.docs || [])
       .map((docSnapshot: any) => ({
-        orderId: docSnapshot.id,
         ...docSnapshot.data(),
+        orderId: docSnapshot.id,
       }))
       .filter((order: any) => (
         order.payoutStatus === 'paid' &&
