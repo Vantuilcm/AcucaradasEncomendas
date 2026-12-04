@@ -112,7 +112,7 @@ export const ProdutorProfileScreen = () => {
               <Text style={styles.aiTitle}>Assistente Açucaradas</Text>
             </View>
             <Text style={styles.aiText}>
-              Sua estimativa de recebimento (Stripe) para esta semana é de <Text style={styles.aiHighlight}>R$ 850,00</Text>. Continue divulgando seus produtos!
+              Sua estimativa de recebimento (Stripe) para esta semana está <Text style={styles.aiHighlight}>indisponível</Text>.
             </Text>
           </Surface>
         </View>
