@@ -22,6 +22,14 @@ import { useAppTheme } from '../components/ThemeProvider';
 import { usePermissions } from '../hooks/usePermissions';
 import { useNavigation } from '@react-navigation/native';
 
+function inventoryStockDisplay(quantity: unknown, flag: unknown): { label: string; quantity: number | string; tone: 'success' | 'error' | 'neutral' } {
+  if (quantity === undefined || quantity === null) return { label: 'Estoque n\u00e3o informado', quantity: '\u2014', tone: 'neutral' };
+  if (typeof quantity !== 'number' || !Number.isSafeInteger(quantity) || quantity < 0) return { label: 'Quantidade inv\u00e1lida', quantity: '\u2014', tone: 'neutral' };
+  if (flag !== undefined && flag !== (quantity > 0)) return { label: 'Dados inconsistentes', quantity: '\u2014', tone: 'neutral' };
+  if (flag === undefined) return { label: 'Quantidade informada', quantity, tone: 'neutral' };
+  return { label: quantity > 0 ? 'Em Estoque' : 'Esgotado', quantity, tone: quantity > 0 ? 'success' : 'error' };
+}
+
 export function InventoryManagementScreen() {
   const { theme } = useAppTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
@@ -146,21 +154,24 @@ export function InventoryManagementScreen() {
                   <Text variant="titleMedium">{product.nome}</Text>
                   <Text variant="bodySmall">{product.categoria}</Text>
                   
-                  <View style={styles.stockStatus}>
-                    <Chip 
-                      mode="flat" 
-                      style={[
-                        styles.chip, 
-                        { backgroundColor: product.temEstoque ? theme.colors.success + '20' : theme.colors.error + '20' }
-                      ]}
-                      textStyle={{ color: product.temEstoque ? theme.colors.success : theme.colors.error }}
-                    >
-                      {product.temEstoque ? 'Em Estoque' : 'Esgotado'}
-                    </Chip>
-                    <Text variant="titleSmall" style={styles.stockCount}>
-                      Qtd: {product.estoque || 0}
-                    </Text>
-                  </View>
+                  {(() => {
+                    const stock = inventoryStockDisplay(product.estoque, product.temEstoque);
+                    const color = stock.tone === 'success' ? theme.colors.success : stock.tone === 'error' ? theme.colors.error : undefined;
+                    return (
+                      <View style={styles.stockStatus}>
+                        <Chip
+                          mode="flat"
+                          style={[styles.chip, color ? { backgroundColor: color + '20' } : undefined]}
+                          textStyle={color ? { color } : undefined}
+                        >
+                          {stock.label}
+                        </Chip>
+                        <Text variant="titleSmall" style={styles.stockCount}>
+                          Qtd: {stock.quantity}
+                        </Text>
+                      </View>
+                    );
+                  })()}
                 </View>
                 
                 <IconButton
