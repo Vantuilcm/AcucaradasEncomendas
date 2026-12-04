@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { View, StyleSheet, ScrollView, RefreshControl, Alert } from 'react-native';
 import {
   Text,
@@ -12,6 +12,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import { useAuth } from '../contexts/AuthContext';
+import { getAuth, authFunctions } from '../config/firebase';
 import { usePermissions } from '../hooks/usePermissions';
 import { LoadingState } from '../components/base/LoadingState';
 import { ErrorMessage } from '../components/ErrorMessage';
@@ -64,14 +65,55 @@ interface ProducerWalletData {
   history: ProducerWalletHistoryItem[];
 }
 
+type ReportAuthIdentity = { uid: string };
+const currentReportUser = (): ReportAuthIdentity | null => {
+  try { return getAuth().currentUser || null; } catch { return null; }
+};
+
 export function ReportsScreen() {
+  const { user: profile, loading, profileLoading, isReady } = useAuth();
+  const { isAdmin, isProdutor } = usePermissions();
+  const navigation = useNavigation();
+  const authSession = useRef<{ user: ReportAuthIdentity | null; epoch: number }>({ user: null, epoch: 0 });
+  const [session, setSession] = useState(authSession.current);
+  useLayoutEffect(() => {
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+    try {
+      unsubscribe = authFunctions.onAuthStateChanged((user: ReportAuthIdentity | null) => {
+        if (!active || authSession.current.user === user) return;
+        const next = { user, epoch: authSession.current.epoch + 1 };
+        authSession.current = next;
+        setSession(next);
+      });
+    } catch { /* No authenticated session: fail closed. */ }
+    return () => {
+      active = false;
+      authSession.current = { user: null, epoch: authSession.current.epoch + 1 };
+      if (unsubscribe) unsubscribe();
+    };
+  }, []);
+  const identity = profile as { id?: unknown; uid?: unknown } | null | undefined;
+  const producerId = identity?.id || identity?.uid || '';
+  const isProducerWalletView = isProdutor && !isAdmin;
+  const isCurrent = () => session === authSession.current && session.user !== null &&
+    currentReportUser() === session.user && session.user.uid === producerId;
+  if (loading || profileLoading || !isReady) return <LoadingState message="Carregando relatórios..." />;
+  if (typeof producerId !== 'string' || !producerId || producerId.trim() !== producerId ||
+      (identity?.uid !== undefined && identity.uid !== producerId) || !isCurrent() || (!isAdmin && !isProdutor)) {
+    return <ErrorMessage message="Sessão financeira indisponível" onRetry={() => navigation.goBack()} retryLabel="Voltar" />;
+  }
+  return <ReportsSession key={JSON.stringify([session.epoch, producerId, isAdmin, isProdutor])}
+    producerId={producerId} isAdmin={isAdmin} isProdutor={isProdutor}
+    isProducerWalletView={isProducerWalletView} isCurrent={isCurrent} />;
+}
+
+function ReportsSession({ producerId, isAdmin, isProdutor, isProducerWalletView, isCurrent }: {
+  producerId: string; isAdmin: boolean; isProdutor: boolean; isProducerWalletView: boolean; isCurrent: () => boolean;
+}) {
   const { theme } = useAppTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
   const navigation = useNavigation();
-  const { user: _user } = useAuth();
-  const { isAdmin, isProdutor } = usePermissions();
-  const producerId = String((_user as any)?.id || (_user as any)?.uid || '');
-  const isProducerWalletView = isProdutor && !isAdmin;
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -97,51 +139,61 @@ export function ReportsScreen() {
 
   const reportService = ReportService.getInstance();
 
-  useEffect(() => {
-    loadReportData();
-  }, [selectedPeriod, isProducerWalletView, producerId]);
+  const request = useRef({ generation: 0, active: false, period: selectedPeriod });
+  useLayoutEffect(() => {
+    request.current.active = true;
+    request.current.period = selectedPeriod;
+    return () => { request.current.active = false; request.current.generation++; };
+  }, [selectedPeriod]);
 
-  const loadReportData = async () => {
+  useEffect(() => {
+    void loadReportData();
+  }, [selectedPeriod]);
+
+  const loadReportData = async (refresh = false) => {
+    if (!request.current.active || request.current.period !== selectedPeriod || !isCurrent()) return;
+    const ticket = ++request.current.generation;
+    const current = () => request.current.active && request.current.generation === ticket && isCurrent();
     try {
       setLoading(true);
+      setRefreshing(refresh === true);
       setError(null);
 
       if (isProducerWalletView) {
-        if (!producerId) {
-          throw new Error('Producer ID unavailable');
-        }
-
         const walletData = await reportService.getProducerWalletData(producerId);
+        if (!current()) return;
         setProducerWalletData(walletData);
-        setLoading(false);
         return;
       }
 
-      // Carregar dados do serviço
+      // Preserve the existing administrative readers and sequence.
       const summary = await reportService.getSalesSummary(selectedPeriod);
+      if (!current()) return;
       const products = await reportService.getTopProducts(selectedPeriod);
+      if (!current()) return;
       const hourly = await reportService.getHourlySales(selectedPeriod);
+      if (!current()) return;
       const categories = await reportService.getSalesByCategory(selectedPeriod);
+      if (!current()) return;
       const paymentMethods = await reportService.getSalesByPaymentMethod(selectedPeriod);
+      if (!current()) return;
 
       setSalesSummary(summary);
       setTopProducts(products);
       setHourlySales(hourly);
       setSalesByCategory(categories);
       setSalesByPaymentMethod(paymentMethods);
-
-      setLoading(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao carregar dados do relatório');
-      setLoading(false);
+      if (current()) setError(err instanceof Error ? err.message : 'Erro ao carregar dados do relatório');
+    } finally {
+      if (current()) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   };
 
-  const handleRefresh = async () => {
-    setRefreshing(true);
-    await loadReportData();
-    setRefreshing(false);
-  };
+  const handleRefresh = async () => { await loadReportData(true); };
 
   const handleExportReport = async () => {
     if (isProducerWalletView) {
@@ -183,7 +235,7 @@ export function ReportsScreen() {
     }
   };
 
-  if (loading && !refreshing) {
+  if (!isCurrent() || (loading && !refreshing)) {
     return <LoadingState message="Carregando relatórios..." />;
   }
 
