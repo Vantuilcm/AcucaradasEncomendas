@@ -6,6 +6,8 @@ import { useNavigation } from '@react-navigation/native';
 import { useAppTheme } from '../components/ThemeProvider';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 
+import ClaraDemandCardContent from './ClaraDemandCardContent';
+
 const AdminPanelScreen = () => {
   const navigation = useNavigation();
   const { theme } = useAppTheme();
@@ -75,11 +77,9 @@ const AdminPanelScreen = () => {
           <Surface style={styles.aiInsightSurface} elevation={2}>
             <View style={styles.aiHeader}>
               <MaterialCommunityIcons name="robot-outline" size={20} color="#E91E63" />
-              <Text style={styles.aiTitle}>Sugestão Açucaradas</Text>
+              <Text style={styles.aiTitle}>Clara Açucarada</Text>
             </View>
-            <Text style={styles.aiText}>
-              Adicionar a tag <Text style={styles.aiHighlight}>'Sem Lactose'</Text> nos seus produtos pode aumentar suas buscas em até 20%.
-            </Text>
+            <ClaraDemandCardContent textStyle={styles.aiText} />
           </Surface>
         </View>
 

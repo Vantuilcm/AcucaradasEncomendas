@@ -1,0 +1,53 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const ts = require(process.argv[2]);
+const componentFile = process.argv[3];
+const coreFile = process.argv[4];
+function load(file, mocks) {
+  const src = fs.readFileSync(file, 'utf8');
+  const out = ts.transpileModule(src, {compilerOptions:{target:ts.ScriptTarget.ES2017,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React,strict:true,esModuleInterop:true},reportDiagnostics:true});
+  assert.equal((out.diagnostics || []).filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);
+  const mod = {exports:{}};
+  new Function('require','exports','module',out.outputText)(key=>{assert(Object.hasOwn(mocks,key),'Unexpected module: '+key);return mocks[key];},mod.exports,mod);
+  return mod.exports;
+}
+const core=load(coreFile,{});
+const {createClaraDemandSession,resolveClaraProducer}=load(componentFile,{'react':{},'react-native':{},'../contexts/AuthContext':{},'../config/firebase':{},'../services/OrderService':{},'../services/ProductService':{},'../services/DemandForecastCore':core});
+const now=new Date('2026-12-03T12:00:00Z');
+const A={uid:'A'},B={uid:'B'},profile={id:'A',role:'produtor',activeRole:'produtor',active:true};
+const p={id:'p',producerId:'A',nome:'Bolo',estoque:0,disponivel:true};
+const order={id:'o',producerId:'A',createdAt:'2026-12-02T12:00:00Z',paymentStatus:'completed',status:'confirmed',items:[{productId:'p',quantity:2}]};
+const cases=[];const test=(name,fn)=>cases.push([name,fn]);
+const defer=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return{promise,resolve,reject}};
+const tick=()=>new Promise(r=>setImmediate(r));
+function setup(extra={}) {
+ let auth=A;const calls=[],states=[];
+ const s=createClaraDemandSession('A',{current:()=>auth,products:async uid=>{calls.push(['products',uid]);return [p]},orders:async uid=>{calls.push(['orders',uid]);return [order]},now:()=>now,publish:state=>states.push(state),...extra});
+ return {s,calls,states,setAuth:u=>{auth=u},activate:()=>s.activate(auth),last:()=>states[states.length-1]};
+}
+test('VALID_PRODUCER',()=>assert.equal(resolveClaraProducer(profile,true,A),'A'));
+for(const [name,pr,ready,user] of [['LOADING',profile,false,A],['LOGGED_OUT',profile,true,null],['MISMATCH',profile,true,B],['BUYER',{...profile,role:'comprador'},true,A],['COURIER',{...profile,role:'entregador'},true,A],['ACTIVE_ROLE',{...profile,activeRole:'comprador'},true,A],['UID_CONFLICT',{...profile,uid:'B'},true,A],['DISABLED',{...profile,active:false},true,A],['INVALID_ID',{...profile,id:' A'},true,A],['NO_PROFILE',null,true,A]])test(name,()=>assert.equal(resolveClaraProducer(pr,ready,user),null));
+test('NO_AUTO_QUERY',async()=>{const x=setup();x.activate();assert.equal(x.last().phase,'idle');assert.deepEqual(x.calls,[])});
+test('BLOCKED_BEFORE_AUTH_EVENT',async()=>{const x=setup();await x.s.request();assert.deepEqual(x.calls,[])});
+test('EXACT_OWNER_AND_RESULT',async()=>{const x=setup();x.activate();await x.s.request();assert.deepEqual(x.calls,[['products','A'],['orders','A']]);assert.deepEqual(x.last(),{phase:'ready',rows:[{productId:'p',name:'Bolo',recentUnits:2,stock:0}]});assert(!('projectedThreeDays' in x.last().rows[0]));});
+test('NO_DUPLICATE_WHILE_PENDING',async()=>{const d=defer();let n=0;const x=setup({products:()=>{n++;return d.promise}});x.activate();const a=x.s.request();await x.s.request();assert.equal(n,1);d.resolve([p]);await a;assert.equal(x.last().phase,'ready')});
+test('REPEATED_AUTH_EVENT_NO_DUPLICATE',async()=>{const d=defer();let n=0;const x=setup({products:()=>{n++;return d.promise}});x.activate();const a=x.s.request();x.activate();await x.s.request();assert.equal(n,1);d.resolve([p]);await a;assert.equal(x.last().phase,'ready')});
+test('NO_DUPLICATE_AFTER_SUCCESS',async()=>{const x=setup();x.activate();await x.s.request();await x.s.request();assert.equal(x.calls.length,2)});
+test('PRODUCT_READ_FAILURE_NO_ORDER_READ',async()=>{const x=setup({products:async()=>{throw Error('read')}});x.activate();await x.s.request();assert.equal(x.last().phase,'error');assert.deepEqual(x.calls,[])});
+test('ORDER_READ_FAILURE',async()=>{const x=setup({orders:async()=>{throw Error('read')}});x.activate();await x.s.request();assert.deepEqual(x.last(),{phase:'error'})});
+test('RETRY_AFTER_FAILURE',async()=>{let n=0;const x=setup({products:async()=>{if(++n===1)throw Error('read');return[p]}});x.activate();await x.s.request();await x.s.request();assert.equal(n,2);assert.equal(x.last().phase,'ready')});
+test('EMPTY_NOT_ERROR',async()=>{const x=setup({products:async()=>[],orders:async()=>[]});x.activate();await x.s.request();assert.deepEqual(x.last(),{phase:'ready',rows:[]})});
+test('INVALID_DATASET_ERROR',async()=>{const x=setup({products:async()=>null});x.activate();await x.s.request();assert.equal(x.last().phase,'error')});
+test('FOREIGN_AND_UNPAID_EXCLUDED',async()=>{const x=setup({products:async()=>[p,{...p,id:'foreign',producerId:'B'}],orders:async()=>[order,{...order,id:'foreign',producerId:'B'},{...order,id:'pending',paymentStatus:'pending'},{...order,id:'cancelled',status:'cancelled'}]});x.activate();await x.s.request();assert.equal(x.last().rows.length,1);assert.equal(x.last().rows[0].recentUnits,2)});
+test('UNKNOWN_STOCK',async()=>{const x=setup({products:async()=>[{...p,estoque:undefined}]});x.activate();await x.s.request();assert.equal(x.last().rows[0].stock,null)});
+test('LOGOUT_DURING_PRODUCTS',async()=>{const d=defer();const x=setup({products:()=>d.promise});x.activate();const r=x.s.request();x.setAuth(null);x.activate();d.resolve([p]);await r;assert.equal(x.last().phase,'blocked');assert.deepEqual(x.calls,[])});
+test('SWITCH_DURING_ORDERS',async()=>{const d=defer();const x=setup({orders:()=>d.promise});x.activate();const r=x.s.request();await tick();x.setAuth(B);x.activate();d.resolve([order]);await r;assert.equal(x.last().phase,'blocked')});
+test('AUTH_CHANGED_BEFORE_OBSERVER',async()=>{const x=setup();x.activate();x.setAuth(B);assert.equal(x.s.isCurrent(),false);await x.s.request();assert.equal(x.last().phase,'blocked');assert.deepEqual(x.calls,[])});
+test('SAME_UID_NEW_IDENTITY',async()=>{const x=setup();x.activate();await x.s.request();x.setAuth({uid:'A'});assert.equal(x.s.isCurrent(),false);x.activate();assert.equal(x.last().phase,'idle')});
+test('ABA_OLD_RESPONSE_DISCARDED',async()=>{const d=defer();let n=0;const x=setup({products:()=>++n===1?d.promise:Promise.resolve([p])});x.activate();const old=x.s.request();x.setAuth(B);x.activate();x.setAuth({uid:'A'});x.activate();await x.s.request();const saved=x.last();d.resolve([{...p,nome:'STALE'}]);await old;assert.equal(x.last(),saved);assert.equal(saved.rows[0].name,'Bolo')});
+test('DISPOSE_DURING_REQUEST',async()=>{const d=defer();const x=setup({products:()=>d.promise});x.activate();const r=x.s.request();const n=x.states.length;x.s.dispose();d.resolve([p]);await r;assert.equal(x.states.length,n);assert.deepEqual(x.calls,[]);assert.equal(x.s.isCurrent(),false)});
+test('STALE_REJECTION_DISCARDED',async()=>{const d=defer();const x=setup({products:()=>d.promise});x.activate();const r=x.s.request();x.setAuth(B);x.activate();d.reject(Error('late'));await r;assert.equal(x.last().phase,'blocked')});
+test('AUTH_READER_FAILURE',async()=>{const x=setup({current:()=>{throw Error('auth')}});x.activate();await x.s.request();assert.equal(x.last().phase,'blocked');assert.deepEqual(x.calls,[])});
+test('NO_PREDICTION_EVEN_RICH_HISTORY',async()=>{const x=setup({orders:async()=>[order,...[3,4,5].map(n=>({...order,id:'o'+n,createdAt:new Date(+now-n*86400000).toISOString()}))]});x.activate();await x.s.request();assert.equal(x.last().rows[0].recentUnits,8);assert.equal(Object.keys(x.last().rows[0]).sort().join(','),'name,productId,recentUnits,stock')});
+(async()=>{let n=0;for(const [name,fn] of cases){await fn();console.log('TEST_'+(++n)+'='+name+':PASS')}console.log('CLARA_R5_TEST_CASES='+n)})().catch(e=>{console.error(e);process.exitCode=1});
