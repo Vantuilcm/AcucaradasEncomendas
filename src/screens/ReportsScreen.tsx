@@ -144,6 +144,10 @@ export function ReportsScreen() {
   };
 
   const handleExportReport = async () => {
+    if (isProducerWalletView) {
+      Alert.alert('Exportação indisponível', 'A exportação de dados financeiros reais ainda não está disponível.');
+      return;
+    }
     try {
       setChartLoading(true);
       const csvContent = await reportService.exportReportData(selectedPeriod);
@@ -448,7 +452,7 @@ export function ReportsScreen() {
                 setMenuVisible(false);
                 handleExportReport();
               }}
-              title="Exportar CSV"
+              title={isProducerWalletView ? "CSV indisponível" : "Exportar CSV"}
             />
             <Menu.Item
               onPress={() => {
