@@ -200,6 +200,11 @@ function ReportsSession({ producerId, isAdmin, isProdutor, isProducerWalletView,
       Alert.alert('Exportação indisponível', 'A exportação de dados financeiros reais ainda não está disponível.');
       return;
     }
+    const hasVerifiedAdministrativeCsv: boolean = false;
+    if (!hasVerifiedAdministrativeCsv) {
+      Alert.alert('Exportacao indisponivel', 'Dados financeiros reais ainda nao verificados.');
+      return;
+    }
     try {
       setChartLoading(true);
       const csvContent = await reportService.exportReportData(selectedPeriod);
