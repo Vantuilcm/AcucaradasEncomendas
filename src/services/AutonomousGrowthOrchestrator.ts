@@ -153,7 +153,8 @@ export class AutonomousGrowthOrchestrator {
     for (const insight of insights) {
       // Se tendência é DOWN e score baixo, mas temos muito estoque (repositionRequired costuma indicar falta, 
       // mas aqui invertemos para "queima de estoque" se necessário)
-      if (insight.trend === 'DOWN' && insight.score < 2) {
+      const hasVerifiedExcessStock: boolean = false; // Fail closed: no verified excess-stock contract.
+      if (hasVerifiedExcessStock && insight.trend === 'DOWN' && insight.score < 2) {
         const alreadyActed = await this.checkAntiSpam(`STOCK_PROMO_${insight.productId}`);
         if (alreadyActed) continue;
 
