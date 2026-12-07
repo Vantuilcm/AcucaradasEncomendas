@@ -319,7 +319,7 @@ export function AdminDashboardScreen() {
             </View>
             {demandInsights.length > 0 ? (
               <Text style={styles.aiText}>
-                Seu produto <Text style={styles.aiHighlight}>{demandInsights[0].productName}</Text> está com tendência de alta. Mantenha o estoque preparado!
+                Produto analisado: <Text style={styles.aiHighlight}>{demandInsights[0].productName}</Text>. Tendência ainda não confirmada.
               </Text>
             ) : (
               <Text style={styles.aiText}>
