@@ -329,6 +329,7 @@ function ReportsSession({ producerId, isAdmin, isProdutor, isProducerWalletView,
       case 'products':
         return (
           <>
+            {false ? <>
             <SalesChart
               title="Produtos Mais Vendidos"
               data={topProductsChartData}
@@ -370,6 +371,7 @@ function ReportsSession({ producerId, isAdmin, isProdutor, isProducerWalletView,
                 ))}
               </Card.Content>
             </Card>
+            </> : <Text>Produtos mais vendidos: dados reais indisponiveis.</Text>}
           </>
         );
 
