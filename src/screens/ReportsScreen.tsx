@@ -436,6 +436,7 @@ function ReportsSession({ producerId, isAdmin, isProdutor, isProducerWalletView,
       case 'payment':
         return (
           <>
+            {false ? <>
             <SalesChart
               title="Vendas por Forma de Pagamento"
               data={paymentMethodChartData}
@@ -481,6 +482,7 @@ function ReportsSession({ producerId, isAdmin, isProdutor, isProducerWalletView,
                 ))}
               </Card.Content>
             </Card>
+            </> : <Text>Vendas por meio de pagamento: dados reais indisponiveis.</Text>}
           </>
         );
 
