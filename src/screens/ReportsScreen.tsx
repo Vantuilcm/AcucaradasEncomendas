@@ -311,6 +311,7 @@ function ReportsSession({ producerId, isAdmin, isProdutor, isProducerWalletView,
       case 'sales':
         return (
           <>
+            {false ? <>
             <SalesChart
               title="Vendas por Período"
               data={salesByPeriodData}
@@ -328,6 +329,7 @@ function ReportsSession({ producerId, isAdmin, isProdutor, isProducerWalletView,
               loading={chartLoading}
               animated={true}
             />
+            </> : <Text>Vendas por periodo e tendencia: dados reais indisponiveis.</Text>}
           </>
         );
 
