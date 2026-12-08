@@ -46,7 +46,7 @@ export function InventoryManagementScreen() {
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [showEditModal, setShowEditModal] = useState(false);
   const [editStock, setEditStock] = useState('');
-  const [editHasStock, setEditHasStock] = useState(false);
+  const [editHasStock, setEditHasStock] = useState<boolean | null>(null);
 
   useEffect(() => {
     loadProducts();
@@ -73,8 +73,8 @@ export function InventoryManagementScreen() {
 
   const handleEditStock = (product: Product) => {
     setSelectedProduct(product);
-    setEditStock(product.estoque?.toString() || '0');
-    setEditHasStock(product.temEstoque || false);
+    setEditStock(typeof product.estoque === 'number' && Number.isSafeInteger(product.estoque) && product.estoque >= 0 ? String(product.estoque) : '');
+    setEditHasStock(typeof product.temEstoque === 'boolean' ? product.temEstoque : null);
     setShowEditModal(true);
   };
 
@@ -82,9 +82,14 @@ export function InventoryManagementScreen() {
     if (!selectedProduct) return;
 
     try {
-      const stockValue = parseInt(editStock, 10);
-      if (isNaN(stockValue)) {
+      const stockValue = Number(editStock);
+      if (!/^[0-9]+$/.test(editStock) || !Number.isSafeInteger(stockValue) || stockValue < 0) {
         Alert.alert('Erro', 'Por favor, insira um número válido para o estoque');
+        return;
+      }
+
+      if (editHasStock === null || editHasStock !== (stockValue > 0)) {
+        Alert.alert('Erro', 'Confirme a disponibilidade de acordo com a quantidade informada.');
         return;
       }
 
@@ -201,12 +206,13 @@ export function InventoryManagementScreen() {
           <View style={styles.switchContainer}>
             <Text>Disponível em estoque?</Text>
             <Switch
-              value={editHasStock}
+              value={editHasStock === true}
               onValueChange={setEditHasStock}
               color={theme.colors.primary}
             />
           </View>
 
+          {editHasStock === null && <Text>Disponibilidade nao informada. Confirme pelo seletor.</Text>}
           <TextInput
             label="Quantidade em Estoque"
             value={editStock}
