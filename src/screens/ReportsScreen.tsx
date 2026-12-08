@@ -591,6 +591,7 @@ function ReportsSession({ producerId, isAdmin, isProdutor, isProducerWalletView,
         {error && <ErrorMessage message={error} onRetry={loadReportData} />}
 
         {!isProducerWalletView && (
+        false ?
         <View style={styles.summaryContainer}>
           <Card style={styles.summaryCard}>
             <Card.Content>
@@ -640,6 +641,7 @@ function ReportsSession({ producerId, isAdmin, isProdutor, isProducerWalletView,
             </Card.Content>
           </Card>
         </View>
+        : <Text>Resumo de vendas: dados reais indisponiveis.</Text>
         )}
 
         {isProducerWalletView && (
