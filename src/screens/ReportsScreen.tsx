@@ -385,6 +385,7 @@ function ReportsSession({ producerId, isAdmin, isProdutor, isProducerWalletView,
       case 'categories':
         return (
           <>
+            {false ? <>
             <SalesChart
               title="Vendas por Categoria"
               data={categoryChartData}
@@ -428,6 +429,7 @@ function ReportsSession({ producerId, isAdmin, isProdutor, isProducerWalletView,
                 ))}
               </Card.Content>
             </Card>
+            </> : <Text>Vendas por categoria: dados reais indisponiveis.</Text>}
           </>
         );
 
