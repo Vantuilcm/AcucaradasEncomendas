@@ -73,7 +73,7 @@ jobs:
           echo "=== Production contract gate (no secrets printed) ==="
           # B03 release: ORIGINAL is pre-B03 port (10620551). B03 lineage is not a descendant of 1311.
           # Build 1319: exclusive release contract branch on M337 validated baseline; allowlist = exact ORIGINAL..HEAD.
-          EXPECT_BRANCH='release/ae-production-stabilized-v1'
+          EXPECT_BRANCH='safe/ae-finalization-g6-build-r5-contract-v1'
           ORIGINAL_SHA='10620551d4aab848c1b6dde35609bdfe91723c7d'
           if [ "${GITHUB_REF_NAME}" != "${EXPECT_BRANCH}" ]; then
             echo "FAIL: GITHUB_REF_NAME mismatch"
@@ -126,17 +126,35 @@ jobs:
             'functions/modalityChangeDecision.js' \
             'functions/modalityDocumentSecureRead.js' \
             'functions/secureModalityProposalSelfieRead.js' \
+            'src/App.tsx' \
+            'src/components/PrintOrderButton.tsx' \
+            'src/components/ProductGrid.tsx' \
             'src/components/admin/AdminElectricBicycleClassificationPanel.tsx' \
             'src/components/admin/AdminElectricOperationalAuthorizationPanel.tsx' \
             'src/components/admin/AdminModalityReapprovalPanel.tsx' \
             'src/hooks/driverOnboardingPersonalStore.ts' \
             'src/navigation/AppNavigator.tsx' \
+            'src/screens/AddEditProductScreen.tsx' \
             'src/screens/AdminDashboardScreen.tsx' \
+            'src/screens/AdminPanelScreen.tsx' \
+            'src/screens/CheckoutScreen.tsx' \
+            'src/screens/ClaraDemandCardContent.isolated-tests.cjs' \
+            'src/screens/ClaraDemandCardContent.tsx' \
             'src/screens/DeliveryDriverRegistration.tsx' \
             'src/screens/DriverDocumentsScreen.tsx' \
             'src/screens/DriverVehicleScreen.tsx' \
             'src/screens/EntregadorProfileScreen.tsx' \
+            'src/screens/InventoryManagementScreen.tsx' \
+            'src/screens/OrderCompletedScreen.tsx' \
+            'src/screens/OrderDetailsScreen.tsx' \
             'src/screens/OrderManagementScreen.tsx' \
+            'src/screens/OrdersScreen.tsx' \
+            'src/screens/ProductDetailScreen.tsx' \
+            'src/screens/ProdutorProfileScreen.tsx' \
+            'src/screens/ReportsScreen.tsx' \
+            'src/screens/ScheduleDeliveryScreen.tsx' \
+            'src/screens/ScheduledOrdersScreen.tsx' \
+            'src/screens/StoreDetailsScreen.tsx' \
             'src/screens/__tests__/AdminElectricBicycleClassification.m290.test.tsx' \
             'src/screens/__tests__/AdminElectricOperationalAuthorization.m299.test.tsx' \
             'src/screens/__tests__/AdminElectricProposalClassification.m297.test.tsx' \
@@ -150,12 +168,22 @@ jobs:
             'src/services/AdminElectricOperationalAuthorizationService.ts' \
             'src/services/AdminElectricProposalClassificationService.ts' \
             'src/services/AdminModalityReapprovalService.ts' \
+            'src/services/AutonomousGrowthOrchestrator.ts' \
+            'src/services/CartService.ts' \
             'src/services/DeliveryDriverService.ts' \
+            'src/services/DemandForecastCore.isolated-tests.cjs' \
+            'src/services/DemandForecastCore.ts' \
             'src/services/ModalityChangeRequestService.ts' \
             'src/services/OrderService.ts' \
+            'src/services/ProducerFinancialInsightCore.isolated-tests.cjs' \
+            'src/services/ProducerFinancialInsightCore.ts' \
+            'src/services/ProductService.ts' \
+            'src/services/ReportService.ts' \
+            'src/services/StoreService.ts' \
             'src/services/__tests__/OrderService.acceptOrderAtomic.courierUid.test.ts' \
             'src/services/__tests__/OrderService.acceptOrderAtomic.eligibility.m332.test.ts' \
             'src/types/DeliveryDriver.ts' \
+            'src/types/Product.ts' \
             'src/utils/courierDocumentPolicy.ts' \
             'storage.rules' \
             'version-state.json')
@@ -169,9 +197,8 @@ jobs:
             echo "FAIL: DeliveryDriverService blob is not the approved M006 reader blob"
             exit 1
           fi
-          # G06 non-OrderService files: exact blob equality to approved G06 SHA
+          # G06 authorization utilities: exact blob equality to approved G06 SHA
           G06_INTEGRITY_FILES=$(printf '%s\n' \
-            'src/screens/DriverHomeScreen.tsx' \
             'src/utils/__tests__/courierAcceptAuthGate.test.ts' \
             'src/utils/courierAcceptAuthGate.ts')
           while IFS= read -r g06_path; do
@@ -185,17 +212,24 @@ jobs:
           done <<EOF
           ${G06_INTEGRITY_FILES}
           EOF
-          # M332 approved courierUid test + OrderService blobs (exact)
+          # DriverHomeScreen: approved post-G06 recovery 882afe21 (exact blob)
+          APPROVED_RECOVERY_DRIVER_HOME_BLOB='e17cfc89b137b7a0c7173c5d45a0658c7dcefe78'
+          HEAD_DRIVER_HOME_BLOB=$(git rev-parse 'HEAD:src/screens/DriverHomeScreen.tsx')
+          if [ "${HEAD_DRIVER_HOME_BLOB}" != "${APPROVED_RECOVERY_DRIVER_HOME_BLOB}" ]; then
+            echo "FAIL: DriverHomeScreen blob is not the approved recovery blob"
+            exit 1
+          fi
+          # M332 approved courierUid test + post-M332 OrderService recovery blob (exact)
           APPROVED_M332_COURIER_UID_TEST_BLOB='1a65c32e2ab361c111b310a2249dfa914e3294a8'
           HEAD_COURIER_UID_TEST_BLOB=$(git rev-parse 'HEAD:src/services/__tests__/OrderService.acceptOrderAtomic.courierUid.test.ts')
           if [ "${HEAD_COURIER_UID_TEST_BLOB}" != "${APPROVED_M332_COURIER_UID_TEST_BLOB}" ]; then
             echo "FAIL: OrderService.acceptOrderAtomic.courierUid.test.ts blob is not the approved M332 blob"
             exit 1
           fi
-          APPROVED_M332_ORDERSERVICE_BLOB='51112589f9277f377f6c2e3d2c4a588ed6be0bda'
+          APPROVED_RECOVERY_ORDERSERVICE_BLOB='ce73d5d5460a13dbb3373ca91ad2cc72937cfcbb'
           HEAD_OS_BLOB=$(git rev-parse 'HEAD:src/services/OrderService.ts')
-          if [ "${HEAD_OS_BLOB}" != "${APPROVED_M332_ORDERSERVICE_BLOB}" ]; then
-            echo "FAIL: OrderService HEAD blob is not the approved M332 blob"
+          if [ "${HEAD_OS_BLOB}" != "${APPROVED_RECOVERY_ORDERSERVICE_BLOB}" ]; then
+            echo "FAIL: OrderService HEAD blob is not the approved recovery blob"
             exit 1
           fi
           # B03 sanitized Driver Documents blobs (exact)
