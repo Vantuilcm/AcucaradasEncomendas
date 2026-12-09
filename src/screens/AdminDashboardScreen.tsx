@@ -17,7 +17,6 @@ import { UserUtils } from '../utils/UserUtils';
 import { OrderWatchdogService } from '../services/OrderWatchdogService';
 import { SalesAutomationService } from '../services/SalesAutomationService';
 import { f } from '../config/firebase';
-import { DemandForecastService, ProductDemandInsight } from '../services/DemandForecastService';
 import { RecommendationService, ProductRecommendation } from '../services/RecommendationService';
 import { GrowthIntelligenceService, GrowthMetrics } from '../services/GrowthIntelligenceService';
 import { MarketplaceExpansionService, CityExpansionMetrics } from '../services/MarketplaceExpansionService';
@@ -144,7 +143,6 @@ export function AdminDashboardScreen() {
   const driverService = React.useMemo(() => new DeliveryDriverService(), []);
   const watchdogService = React.useMemo(() => OrderWatchdogService.getInstance(), []);
   const automationService = React.useMemo(() => SalesAutomationService.getInstance(), []);
-  const demandService = React.useMemo(() => DemandForecastService.getInstance(), []);
   const recommendationService = React.useMemo(() => RecommendationService.getInstance(), []);
   const growthIntelService = React.useMemo(() => GrowthIntelligenceService.getInstance(), []);
   const marketplaceService = React.useMemo(() => MarketplaceExpansionService.getInstance(), []);
@@ -155,7 +153,6 @@ export function AdminDashboardScreen() {
   const [releaseState, setReleaseState] = useState<ReleaseState | null>(null);
   const [activeDrivers, setActiveDrivers] = useState<DeliveryDriver[]>([]);
   const [liveOrders, setLiveOrders] = useState<Order[]>([]);
-  const [demandInsights, setDemandInsights] = useState<ProductDemandInsight[]>([]);
   const [recommendations, setRecommendations] = useState<ProductRecommendation[]>([]);
   const [growthMetrics, setGrowthMetrics] = useState<GrowthMetrics | null>(null);
   const [cityMetrics, setCityMetrics] = useState<CityExpansionMetrics[]>([]);
@@ -247,17 +244,12 @@ export function AdminDashboardScreen() {
         }));
       }
 
-      // 2. Insights Reais do DemandForecastService
-      const insights = await demandService.generateDemandInsights();
-      if (insights && insights.length > 0) {
-        setDemandInsights(insights);
-      }
 
     } catch (error) {
       console.error('Erro ao carregar inteligência:', error);
     }
     setLoading(false);
-  }, [orderService, demandService]);
+  }, [orderService]);
 
   useEffect(() => {
     loadIntelligence();
@@ -317,15 +309,9 @@ export function AdminDashboardScreen() {
               <MaterialCommunityIcons name="robot-outline" size={20} color="#9C27B0" />
               <Text style={styles.aiTitle}>Insights Açucaradas</Text>
             </View>
-            {demandInsights.length > 0 ? (
-              <Text style={styles.aiText}>
-                Produto analisado: <Text style={styles.aiHighlight}>{demandInsights[0].productName}</Text>. Tendência ainda não confirmada.
-              </Text>
-            ) : (
-              <Text style={styles.aiText}>
-                O assistente está analisando suas vendas para gerar insights reais em breve.
-              </Text>
-            )}
+            <Text style={styles.aiText}>
+              Insights de demanda indisponiveis ate a validacao dos dados.
+            </Text>
           </Surface>
         </View>
 
