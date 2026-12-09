@@ -370,7 +370,7 @@ jobs:
           path: build-logs/
           retention-days: 7
       - name: M224 Automatic EAS Submit 1318 (single attempt)
-        if: ${{ success() && github.run_attempt == 1 }}
+        if: ${{ false }}
         run: |
           set -euo pipefail
           [ "${GITHUB_RUN_ATTEMPT}" = "1" ] || { echo 'FAIL: rerun forbidden for auto-submit'; exit 1; }
