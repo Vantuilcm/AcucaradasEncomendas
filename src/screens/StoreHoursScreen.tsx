@@ -20,6 +20,9 @@ export const StoreHoursScreen = () => {
   const [banner, setBanner] = useState<string | null>(null);
   const [storeName, setStoreName] = useState('');
   const [storeDescription, setStoreDescription] = useState('');
+  const [commercialConfirmation, setCommercialConfirmation] = useState<{ uid: string; address: string } | null>(null);
+  const commercialAddressCandidate = user?.role === 'produtor' && typeof user.address === 'string' ? user.address.trim() : '';
+  useEffect(() => { setCommercialConfirmation(null); }, [user?.id, user?.role, commercialAddressCandidate, storeId]);
   
   const [businessHours, setBusinessHours] = useState<any>({
     0: { open: '08:00', close: '18:00', isClosed: true },
@@ -148,8 +151,12 @@ export const StoreHoursScreen = () => {
       } else {
         // Criar loja se não existir ao clicar em salvar
         console.log('🚀 [STORE_HOURS] Loja não existe, criando via Save');
+        const confirmedAddress = user.role === 'produtor' && commercialAddressCandidate &&
+          commercialConfirmation !== null && typeof user.id === 'string' && user.id.length > 0 && commercialConfirmation.uid === user.id && commercialConfirmation.address === commercialAddressCandidate
+          ? commercialAddressCandidate : undefined;
         const newStoreId = await storeService.createStore({
-          producerId: '', // Será preenchido pelo service usando Auth UID
+          producerId: confirmedAddress ? user.id : '', // Sem endereco, preservar o fluxo anterior
+          ...(confirmedAddress ? { address: confirmedAddress } : {}),
           name: storeName || `Loja de ${user.nome || 'Produtor'}`,
           description: storeDescription,
           logo: logo || '',
@@ -240,6 +247,20 @@ export const StoreHoursScreen = () => {
 
           <Divider />
 
+          {!storeId && !!commercialAddressCandidate && (
+            <View>
+              <Text variant="bodyMedium">Endereço informado no perfil: {commercialAddressCandidate}</Text>
+              <Text variant="bodySmall">Confirme somente se este for o endereço completo da loja (rua, número, bairro, cidade, UF e CEP). A confirmação vale apenas ao salvar uma nova loja; o upload isolado não grava localização. Para corrigir o endereço, use Editar Perfil.</Text>
+              <View style={styles.dayMain}>
+                <Text>Confirmar endereço comercial</Text>
+                <Switch
+                  value={commercialConfirmation?.uid === user?.id && commercialConfirmation?.address === commercialAddressCandidate}
+                  onValueChange={value => setCommercialConfirmation(value ? { uid: user.id, address: commercialAddressCandidate } : null)}
+                  disabled={saving || uploading || !user?.id}
+                />
+              </View>
+            </View>
+          )}
           <View style={styles.sectionHeader}>
             <Text variant="titleMedium" style={styles.sectionTitle}>Grade de Horários</Text>
           </View>

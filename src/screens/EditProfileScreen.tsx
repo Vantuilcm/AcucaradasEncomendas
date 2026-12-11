@@ -22,6 +22,8 @@ const EditProfileScreen = () => {
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
+  const [addressEdited, setAddressEdited] = useState(false);
+  const [commercialConfirmation, setCommercialConfirmation] = useState<{ uid: string; address: string } | null>(null);
   
   // Novos campos para Produtor
   const [storeName, setStoreName] = useState('');
@@ -46,17 +48,28 @@ const EditProfileScreen = () => {
 
   useEffect(() => {
     // Carregar dados do usuário atual
+    let cancelled = false;
     const loadStoreData = async () => {
       if (user) {
         setName(UserUtils.getUserName(user) || '');
         setEmail(UserUtils.getUserEmail(user) || '');
         setPhone((user as any).telefone || (user as any).phone || '');
-        setAddress((user as any).endereco?.[0]?.logradouro || (user as any).address || '');
+        const initialAddress = user.role === 'produtor'
+          ? (typeof user.address === 'string' ? user.address : '')
+          : ((user as any).endereco?.[0]?.logradouro || (user as any).address || '');
+        setAddress(initialAddress);
+        setAddressEdited(false);
+        setCommercialConfirmation(null);
         
         if (user.role === 'produtor') {
           const storeService = new StoreService();
           const store = await storeService.getStoreByProducerId(user.id);
+          if (cancelled) return;
           if (store) {
+            const storeAddress = (store as any).address;
+            if (store.producerId === user.id && typeof storeAddress === 'string') {
+              setAddress(previous => previous === initialAddress ? storeAddress : previous);
+            }
             setStoreId(store.id);
             setStoreName(store.name || '');
             setStoreDescription(store.description || '');
@@ -71,6 +84,7 @@ const EditProfileScreen = () => {
     };
 
     loadStoreData();
+    return () => { cancelled = true; };
   }, [user]);
 
   const pickImage = async (type: 'logo' | 'banner') => {
@@ -115,6 +129,7 @@ const EditProfileScreen = () => {
   };
 
   const handleSaveProfile = async () => {
+    let savingCommercialAddress = false;
     setLoading(true);
     setError('');
     
@@ -135,12 +150,20 @@ const EditProfileScreen = () => {
         throw new Error('Email é obrigatório');
       }
       
+      // Never infer commercial purpose from legacy profile fields.
+      const isProducer = user?.role === 'produtor';
+      const confirmedAddress = isProducer && commercialConfirmation !== null && typeof user.id === 'string' && user.id.length > 0 && commercialConfirmation.uid === user.id &&
+        commercialConfirmation.address === address.trim() && address.trim() ? address.trim() : undefined;
+      if (isProducer && addressEdited && !confirmedAddress) {
+        throw new Error('Confirme o endereco comercial antes de salvar a alteracao.');
+      }
+      savingCommercialAddress = !!confirmedAddress;
       // Dados para atualizar
       const updateData: any = {
         nome: name,
         email,
         telefone: phone,
-        address
+        ...(isProducer ? (confirmedAddress ? { address: confirmedAddress } : {}) : { address })
       };
 
       // Se for produtor, incluir dados da loja
@@ -154,7 +177,8 @@ const EditProfileScreen = () => {
           producerId: user.id,
           isOpen: true,
           leadTime: 60,
-          businessHours: businessHours
+          businessHours: businessHours,
+          ...(confirmedAddress ? { address: confirmedAddress } : {})
         };
 
         if (storeId) {
@@ -173,14 +197,16 @@ const EditProfileScreen = () => {
       secureLoggingService.security('Perfil atualizado com sucesso', {
         userId: user?.id,
         email: email,
-        fieldsUpdated: ['name', 'email', 'phone', 'address'],
+        fieldsUpdated: ['name', 'email', 'phone', ...(!isProducer || confirmedAddress ? ['address'] : [])],
         timestamp: new Date().toISOString()
       });
       
       Alert.alert('Sucesso', 'Perfil atualizado com sucesso!');
       navigation.goBack();
     } catch (err: any) {
-      const errorMessage = err.message || 'Erro ao atualizar perfil';
+      const errorMessage = savingCommercialAddress
+        ? 'Nao foi possivel concluir a atualizacao comercial. Verifique o endereco e tente novamente.'
+        : err.message || 'Erro ao atualizar perfil';
       setError(errorMessage);
       
       // Registrar falha na atualização
@@ -265,9 +291,13 @@ const EditProfileScreen = () => {
           />
           
           <TextInput
-            label="Endereço"
+            label={user?.role === 'produtor' ? 'Endereço comercial da loja' : 'Endereço'}
             value={address}
-            onChangeText={setAddress}
+            onChangeText={value => {
+              setAddress(value);
+              setAddressEdited(true);
+              setCommercialConfirmation(null);
+            }}
             mode="outlined"
             multiline
             numberOfLines={3}
@@ -279,6 +309,16 @@ const EditProfileScreen = () => {
               <Divider style={styles.divider} />
               <Title style={styles.sectionTitle}>Configurações da Loja</Title>
               <Caption>Informações que os clientes verão</Caption>
+              <Caption>Para localizar sua loja, informe rua, número, bairro, cidade, UF e CEP, separados por vírgulas. Confirme apenas o endereço operacional da confeitaria.</Caption>
+              <View style={styles.dayInfo}>
+                <Text>Confirmo este endereço comercial</Text>
+                <Switch
+                  value={commercialConfirmation?.uid === user.id && commercialConfirmation?.address === address.trim()}
+                  onValueChange={value => setCommercialConfirmation(value ? { uid: user.id, address: address.trim() } : null)}
+                  disabled={loading || !address.trim() || !user.id}
+                  color={theme.colors.primary}
+                />
+              </View>
               
               <TextInput
                 label="Nome da Loja"
