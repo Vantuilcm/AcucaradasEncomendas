@@ -196,6 +196,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         role: (userData.role || 'comprador').toLowerCase(),
         activeRole: (userData.role || 'comprador').toLowerCase(),
         roles: [(userData.role || 'comprador').toLowerCase()],
+        ...((userData.role || 'comprador').toLowerCase() === 'produtor' &&
+          typeof userData.address === 'string' && userData.address.trim()
+          ? { address: userData.address.trim() } : {}),
         active: true,
         createdAt: dbFunctions.serverTimestamp(),
         updatedAt: dbFunctions.serverTimestamp()
