@@ -43,19 +43,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    let disposed = false;
+    let generation = 0;
+    let unsubscribe: (() => void) | undefined;
     const bootstrapLazyFirebase = async () => {
       try {
         console.log('🛡️ [AUTH] Initializing Lazy Firebase with Getters...');
         
         // Configurar o observador de estado do usuário usando a função lazy
-        authFunctions.onAuthStateChanged(async (firebaseUser: any) => {
+        if (disposed) return;
+        unsubscribe = authFunctions.onAuthStateChanged(async (firebaseUser: any) => {
+          if (disposed) return;
+          const ticket = ++generation;
+          const current = () => !disposed && ticket === generation;
           try {
             if (firebaseUser) {
               console.log('👤 [AUTH] User detected:', firebaseUser.email);
               setProfileLoading(true);
+              setUser((prev: any) => prev?.id === firebaseUser.uid ? prev : null);
               
               // Buscar perfil no Firestore
               const userDoc = await proofTraceGetDocUserProfile(firebaseUser.uid, 'bootstrap');
+              if (!current()) return;
 
               if (userDoc.exists()) {
                 const data = userDoc.data();
@@ -93,13 +102,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               setProfileLoading(false);
             }
           } catch (error) {
+            if (!current()) return;
             console.error('❌ [AUTH] Error in onAuthStateChanged:', error);
             setProfileLoading(false);
           } finally {
+            if (current()) {
             setLoading(false);
             setProfileLoading(false);
             setIsReady(true);
             console.log('🛡️ [AUTH] Bootstrap Complete. isReady=true');
+            }
           }
         });
       } catch (e) {
@@ -111,7 +123,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // Pequeno delay para garantir que o motor nativo está pronto
     const timer = setTimeout(bootstrapLazyFirebase, 250);
-    return () => clearTimeout(timer);
+    return () => {
+      disposed = true;
+      ++generation;
+      clearTimeout(timer);
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
   }, []);
 
   const login = async (email: string, password: string, _role?: string) => {
