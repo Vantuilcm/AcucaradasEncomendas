@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { useAppTheme } from '../components/ThemeProvider';
 import { NavigationContainer, NavigatorScreenParams, DefaultTheme as NavigationDefaultTheme, DarkTheme as NavigationDarkTheme } from '@react-navigation/native';
 import { createStackNavigator } from '@react-navigation/stack';
+import type { StackScreenProps } from '@react-navigation/stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useAuth } from '../contexts/AuthContext';
@@ -64,6 +65,7 @@ import type { DeliverySchedule, Order } from '../types/Order';
 import type { Address } from '../types/Address';
 
 import { StoreDetailsScreen } from '../screens/StoreDetailsScreen';
+import { StoreListScreen } from '../screens/StoreListScreen';
 import { PlaceholderScreen } from '../screens/PlaceholderScreen';
 import { ContaBancariaScreen } from '../screens/ContaBancariaScreen';
 
@@ -86,6 +88,7 @@ export type RootStackParamList = {
   MainTabs: NavigatorScreenParams<MainTabParamList>;
   ProductDetail: { productId: string, product?: any };
   StoreDetails: { storeId: string, storeName?: string };
+  StoreList: { productId?: undefined; title?: string } | undefined;
   Checkout: { scheduledDelivery?: DeliverySchedule } | undefined;
   ScheduleDelivery: undefined;
   OrderCompleted: { order: Order };
@@ -245,10 +248,31 @@ const DriverTabs = () => {
   );
 };
 
+// General store discovery only; product-specific discovery remains deferred.
+function GeneralStoreListRoute({ route, navigation }: StackScreenProps<RootStackParamList, 'StoreList'>) {
+  const params: unknown = route.params;
+  const allowed = params === undefined || (
+    params !== null && typeof params === 'object' && !Array.isArray(params) &&
+    Object.keys(params).every(key => key === 'productId' || key === 'title') &&
+    (params as { productId?: unknown }).productId === undefined &&
+    ((params as { title?: unknown }).title === undefined ||
+      (params as { title?: unknown }).title === 'Lojas próximas')
+  );
+  if (!allowed) {
+    return (
+      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20 }}>
+        <Text>Busca de lojas por produto indisponível no momento.</Text>
+        <Button onPress={() => navigation.goBack()}>Voltar</Button>
+      </View>
+    );
+  }
+  return <StoreListScreen />;
+}
+
 // Navegador principal do aplicativo
 const AppNavigator = () => {
   const { user, loading: authLoading, profileLoading, isReady, logout } = useAuth();
-  const { isProdutor: _isProdutor, isAdmin: _isAdmin, isEntregador, loading: permissionsLoading } = usePermissions();
+  const { isProdutor: _isProdutor, isAdmin: _isAdmin, isEntregador, isCliente, isGerente, isAtendente, loading: permissionsLoading } = usePermissions();
   const { theme, isDark } = useAppTheme();
 
   // Mesclar o tema da navegação com o nosso tema customizado
@@ -284,6 +308,12 @@ const AppNavigator = () => {
   const userId = UserUtils.getUserId(user);
   const userRole = UserUtils.getUserRole(user);
   const isAuthenticated = !!userId;
+  const storeAuth = user as { id?: unknown; uid?: unknown } | null | undefined;
+  const storeId = typeof storeAuth?.id === 'string' ? storeAuth.id.trim() : '';
+  const storeAuthUid = typeof storeAuth?.uid === 'string' ? storeAuth.uid.trim() : '';
+  const storeUid = storeId && storeAuthUid && storeId !== storeAuthUid ? '' : storeId || storeAuthUid;
+  const canOpenStoreList = !!storeUid && storeUid === userId && isCliente &&
+    !_isProdutor && !_isAdmin && !isEntregador && !isGerente && !isAtendente;
 
   // Proteger acesso a profile antes de estar pronto
   if (isAuthenticated && !user) {
@@ -448,6 +478,14 @@ const AppNavigator = () => {
                   component={ProductDetailScreen}
                   options={{ title: 'Detalhes do Produto' }}
                 />
+                {canOpenStoreList && (
+                  <Stack.Screen
+                    name="StoreList"
+                    component={GeneralStoreListRoute}
+                    navigationKey={storeUid}
+                    options={{ headerShown: false }}
+                  />
+                )}
                 <Stack.Screen
                   name="StoreDetails"
                   component={StoreDetailsScreen}
