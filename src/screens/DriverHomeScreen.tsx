@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useLayoutEffect } from 'react';
 import { View, StyleSheet, ScrollView, RefreshControl, Alert, Linking, Platform } from 'react-native';
 import {
   Text,
@@ -68,9 +68,17 @@ const isOrderReleasedForCourier = (order: Order, now: Date = new Date()): boolea
 };
 
 export function DriverHomeScreen() {
+  const { user } = useAuth();
+  const auth = user as { id?: unknown; uid?: unknown } | null | undefined;
+  const id = typeof auth?.id === 'string' ? auth.id.trim() : '';
+  const authUid = typeof auth?.uid === 'string' ? auth.uid.trim() : '';
+  const uid = id && authUid && id !== authUid ? '' : id || authUid;
+  return uid ? <DriverHomeSession key={uid} user={user} uid={uid} /> : null;
+}
+
+function DriverHomeSession({ user, uid }: { user: ReturnType<typeof useAuth>['user']; uid: string }) {
   const { theme } = useAppTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
-  const { user } = useAuth();
   
   const [loading, setLoading] = useState(true);
   const [refreshing, _setRefreshing] = useState(false);
@@ -79,46 +87,84 @@ export function DriverHomeScreen() {
   const [activeOrders, setActiveOrders] = useState<Order[]>([]);
   const [completedOrders, setCompletedOrders] = useState<Order[]>([]);
   const [isOnline, setIsOnline] = useState(false);
+  const [profileConfirmed, setProfileConfirmed] = useState(false);
+  const live = useRef(false);
+  const profileRequest = useRef(0);
+  const currentProfile = useRef<DeliveryDriver | null>(null);
+  const confirmed = useRef(false);
+  useLayoutEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+      profileRequest.current++;
+      currentProfile.current = null;
+      confirmed.current = false;
+    };
+  }, []);
+  const ownsCurrentProfile = () => live.current && !!driver?.id && currentProfile.current?.id === driver.id;
+  const canStartOperation = () => ownsCurrentProfile() && confirmed.current && currentProfile.current === driver && currentProfile.current?.status === 'active';
+  const eligible = profileConfirmed && driver?.status === 'active';
 
   const driverService = useMemo(() => new DeliveryDriverService(), []);
   const orderService = useMemo(() => OrderService.getInstance(), []);
 
   const loadData = async () => {
-    if (!user) return;
+    if (!live.current) return;
+    const request = ++profileRequest.current;
+    const isCurrent = () => live.current && profileRequest.current === request;
     try {
       setLoading(true);
-      const userId = (user as any).id || (user as any).uid;
-      const driverData = await driverService.getDriverByUserId(userId);
-      
-      if (driverData) {
-        setDriver(driverData);
-        setIsOnline(driverData.availability?.isAvailable || false);
+      const driverData = await driverService.getDriverByUserId(uid);
+      if (!isCurrent()) return;
+      if (!driverData || !driverData.id || typeof driverData.userId !== 'string' || driverData.userId.trim() !== uid) {
+        currentProfile.current = null;
+        confirmed.current = false;
+        setProfileConfirmed(false);
+        setDriver(null);
+        setIsOnline(false);
+        setAvailableOrders([]);
+        setActiveOrders([]);
+        setCompletedOrders([]);
+        return;
       }
+      if (currentProfile.current?.id !== driverData.id) {
+        setAvailableOrders([]);
+        setActiveOrders([]);
+        setCompletedOrders([]);
+      }
+      currentProfile.current = driverData;
+      confirmed.current = true;
+      setDriver(driverData);
+      setIsOnline(driverData.availability?.isAvailable || false);
+      setProfileConfirmed(true);
     } catch (error) {
+      if (!isCurrent()) return;
+      confirmed.current = false;
+      setProfileConfirmed(false);
       console.error('Erro ao carregar dados do entregador:', error);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   };
 
   useEffect(() => {
     loadData();
-  }, [user]);
+  }, [user, uid]);
 
   useEffect(() => {
     let active = true;
 
     const loadOrdersOnce = async () => {
-      if (!user) return;
+      if (!user || !driver?.id || !live.current) return;
       try {
         setLoading(true);
         const allOrders = await orderService.getOrders();
 
-        if (!active) return;
+        if (!active || !live.current || currentProfile.current?.id !== driver.id || currentProfile.current?.status !== driver.status || confirmed.current !== profileConfirmed) return;
 
-        const available = allOrders.filter(
+        const available = eligible ? allOrders.filter(
           o => o.status === 'ready' && !o.deliveryDriver && isOrderReleasedForCourier(o)
-        );
+        ) : [];
         const activeOrders = allOrders.filter(o => 
           o.deliveryDriver?.id === driver?.id && 
           ['ready', 'delivering'].includes(o.status)
@@ -139,7 +185,7 @@ export function DriverHomeScreen() {
       } catch (error) {
         console.error('[DRIVER_HOME_DEBUG] Falha ao carregar pedidos via getOrders:', error);
       } finally {
-        if (active) {
+        if (active && live.current) {
           setLoading(false);
         }
       }
@@ -149,15 +195,18 @@ export function DriverHomeScreen() {
     return () => {
       active = false;
     };
-  }, [user, driver?.id, orderService]);
+  }, [user, driver?.id, driver?.status, profileConfirmed, orderService]);
 
   const toggleOnline = async (value: boolean) => {
+    if (!ownsCurrentProfile()) return;
+    if (value && !canStartOperation()) { Alert.alert('Cadastro em analise', 'Aguarde a aprovacao do cadastro para ficar online.'); return; }
     console.log('[DRIVER_ONLINE_STATUS] Toque no toggle:', value);
     if (!driver?.id) {
       console.warn('[DRIVER_ONLINE_STATUS] Perfil de entregador não encontrado no estado local');
       Alert.alert('Erro', 'Perfil de entregador não carregado. Puxe a tela para baixo para atualizar.');
       return;
     }
+    const profileAtToggle = currentProfile.current;
     try {
       setIsOnline(value);
       console.log('[DRIVER_ONLINE_STATUS] Atualizando Firestore para o driver:', driver.id);
@@ -165,12 +214,14 @@ export function DriverHomeScreen() {
       console.log('[DRIVER_ONLINE_STATUS] Atualizado com sucesso no Firestore');
     } catch (error) {
       console.error('[DRIVER_ONLINE_STATUS] Erro no Firestore:', error);
-      setIsOnline(!value);
+      if (ownsCurrentProfile() && currentProfile.current === profileAtToggle) setIsOnline(!value);
       Alert.alert('Erro', 'Não foi possível alterar seu status. Verifique sua conexão.');
     }
   };
 
   const handleAcceptOrder = async (order: Order) => {
+    if (!ownsCurrentProfile()) return;
+    if (!canStartOperation()) { Alert.alert('Cadastro em analise', 'Aguarde a aprovacao do cadastro para aceitar pedidos.'); return; }
     if (!driver || !isOnline) {
       Alert.alert('Aviso', 'Fique online para aceitar entregas.');
       return;
@@ -198,6 +249,7 @@ export function DriverHomeScreen() {
     try {
       // Usa o novo método atômico para blindar corrida fantasma/concorrência
       const acceptedOrder = await orderService.acceptOrderAtomic(order.id, authGate.payload);
+      if (!ownsCurrentProfile()) return;
 
       setAvailableOrders(previousOrders =>
         previousOrders.filter(existingOrder => existingOrder.id !== acceptedOrder.id)
@@ -214,6 +266,7 @@ export function DriverHomeScreen() {
   };
 
   const handleUpdateStatus = async (orderId: string, status: OrderStatus) => {
+    if (!ownsCurrentProfile()) return;
     try {
       await orderService.updateOrderStatus(orderId, status);
     } catch (error) {
@@ -350,21 +403,21 @@ export function DriverHomeScreen() {
 
         {/* Corridas Disponíveis */}
         <View style={styles.section}>
-          <Title style={styles.sectionTitle}>Corridas Disponíveis ({availableOrders.length})</Title>
+          <Title style={styles.sectionTitle}>Corridas Disponíveis ({(eligible ? availableOrders : []).length})</Title>
           {!isOnline ? (
             <View style={styles.emptyPremiumContainer}>
               <MaterialCommunityIcons name="moped-outline" size={56} color="#ccc" />
               <Text style={styles.emptyPremiumTitle}>Nenhuma entrega disponível agora 🛵</Text>
               <Text style={styles.emptyPremiumSubtitle}>Fique online que avisaremos novas corridas próximas.</Text>
             </View>
-          ) : availableOrders.length === 0 ? (
+          ) : (eligible ? availableOrders : []).length === 0 ? (
             <View style={styles.emptyPremiumContainer}>
               <MaterialCommunityIcons name="radar" size={56} color="#4CAF50" />
               <Text style={styles.emptyPremiumTitle}>Buscando entregas... 🛵</Text>
               <Text style={styles.emptyPremiumSubtitle}>Aguarde, estamos buscando as melhores corridas próximas a você.</Text>
             </View>
           ) : (
-            availableOrders.map(order => (
+            (eligible ? availableOrders : []).map(order => (
               <Card key={order.id} style={styles.premiumCard}>
                 <Card.Content>
                   <View style={styles.orderPremiumHeader}>
