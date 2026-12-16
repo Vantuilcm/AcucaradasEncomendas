@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, useLayoutEffect } from 'react';
 import { PermissionsService, Permission, Role } from '../services/PermissionsService';
 import { useAuth } from '../contexts/AuthContext';
 import { loggingService } from '../services/LoggingService';
@@ -22,7 +22,20 @@ export function usePermissions(): UsePermissionsReturn {
   const { user } = useAuth();
   const [loading, setLoading] = useState(true);
   const [userRole, setUserRole] = useState<Role | null>(null);
-  const [userPermissions, setUserPermissions] = useState<Permission[]>([]);
+  const uid = (user as any)?.id;
+  const owner = useMemo(() => ({ uid }), [uid]);
+  const [settledOwner, setSettledOwner] = useState<typeof owner | null>(null);
+  const live = useRef<typeof owner | null>(null);
+  const revision = useRef(0);
+  const [grant, setGrant] = useState<{ owner: typeof owner; values: Permission[] } | null>(null);
+  const userPermissions = grant?.owner === owner ? grant.values : [];
+  useLayoutEffect(() => {
+    live.current = owner;
+    return () => {
+      live.current = null;
+      revision.current++;
+    };
+  }, [owner]);
   const permissionsService = PermissionsService.getInstance();
 
   // Carregar papel e permissões do usuário
@@ -30,11 +43,14 @@ export function usePermissions(): UsePermissionsReturn {
     const loadPermissions = async () => {
       if (!user || !(user as any).id) {
         setUserRole(null);
-        setUserPermissions([]);
+        setGrant(null);
         setLoading(false);
         return;
       }
 
+      if (live.current !== owner) return;
+      const ticket = ++revision.current;
+      const valid = () => live.current === owner && revision.current === ticket;
       try {
         // Se já temos a role no objeto user, não precisamos travar a UI com loading=true
         const existingRole = (user as any).role || (user as any).activeRole;
@@ -43,28 +59,33 @@ export function usePermissions(): UsePermissionsReturn {
         }
 
         const role = await permissionsService.getUserRole((user as any).id);
+        if (!valid()) return;
         setUserRole(role);
 
         // Obter documento de permissões
         const permissionsDoc = await f.getDoc(f.doc('permissoes', (user as any).id));
+        if (!valid()) return;
 
         if (permissionsDoc.exists()) {
           const permissions = permissionsDoc.data()?.permissions as Permission[] || [];
-          setUserPermissions(permissions);
+          setGrant({ owner, values: permissions });
         } else {
           // Fallback para permissões padrão do papel se não houver doc de permissões
           const defaultPermissions = permissionsService.getRolePermissions(role);
-          setUserPermissions(defaultPermissions);
+          setGrant({ owner, values: defaultPermissions });
         }
       } catch (error) {
-        loggingService.error('Erro ao carregar permissões do usuário', { error });
+        if (valid()) loggingService.error('Erro ao carregar permissões do usuário', { error });
       } finally {
-        setLoading(false);
+        if (valid()) {
+          setSettledOwner(owner);
+          setLoading(false);
+        }
       }
     };
 
     loadPermissions();
-  }, [user]);
+  }, [user, owner]);
 
   // Verificar se o usuário tem uma permissão específica
   const hasPermission = useCallback(
@@ -95,28 +116,36 @@ export function usePermissions(): UsePermissionsReturn {
   const updatePermissions = useCallback(async () => {
     if (!user || !(user as any).id) return;
 
+    if (live.current !== owner) return;
+    const ticket = ++revision.current;
+    const valid = () => live.current === owner && revision.current === ticket;
     try {
       setLoading(true);
       const role = await permissionsService.getUserRole((user as any).id);
+      if (!valid()) return;
       setUserRole(role);
 
       // Obter documento de permissões
       const permissionsDoc = await f.getDoc(f.doc('permissoes', (user as any).id));
+      if (!valid()) return;
 
       if (permissionsDoc.exists()) {
         const permissions = permissionsDoc.data()?.permissions as Permission[] || [];
-        setUserPermissions(permissions);
+        setGrant({ owner, values: permissions });
       } else {
         // Se não existir, usar permissões padrão do papel
         const defaultPermissions = permissionsService.getRolePermissions(role);
-        setUserPermissions(defaultPermissions);
+        setGrant({ owner, values: defaultPermissions });
       }
     } catch (error) {
-      loggingService.error('Erro ao atualizar permissões', { error });
+      if (valid()) loggingService.error('Erro ao atualizar permissões', { error });
     } finally {
-      setLoading(false);
+      if (valid()) {
+        setSettledOwner(owner);
+        setLoading(false);
+      }
     }
-  }, [user]);
+  }, [user, owner]);
 
   // Verificações de papel para conveniência
   const activeRole = ((user as any)?.role || (user as any)?.activeRole || '').toLowerCase();
@@ -129,7 +158,7 @@ export function usePermissions(): UsePermissionsReturn {
   const isProdutor = activeRole === 'produtor' || activeRole === 'producer' || (user as any)?.role === 'produtor';
 
   return {
-    loading,
+    loading: loading || (!!uid && settledOwner !== owner),
     userRole: activeRole as Role,
     hasPermission,
     hasPermissions,

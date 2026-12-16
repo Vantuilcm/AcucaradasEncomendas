@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import { useRouter } from 'expo-router';
 import { View, ActivityIndicator, Text, StyleSheet } from 'react-native';
 import { useAuth } from '../contexts/AuthContext';
@@ -31,57 +31,37 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
   const router = useRouter();
   const { user, loading: authLoading } = useAuth();
   const { loading: permissionsLoading, hasPermissions } = usePermissions();
-  const [isAuthorized, setIsAuthorized] = useState<boolean | null>(null);
+  // Derive the current decision before rendering protected content.
+  let isAuthorized: boolean | null = null;
+  let authorizationFailed = false;
+  let authorizationError: unknown;
+  if (!authLoading && !permissionsLoading) {
+    try {
+      isAuthorized = requireAuthentication && !user
+        ? false
+        : requiredPermissions.length === 0 || hasPermissions(requiredPermissions, requireAllPermissions);
+    } catch (error) {
+      authorizationFailed = true;
+      authorizationError = error;
+      isAuthorized = false;
+    }
+  }
 
-  // Verificar autorização
+  // Keep logging out of render; the current decision is already fail-closed.
   useEffect(() => {
-    const checkAuthorization = async () => {
-      try {
-        // Aguardar carregamento da autenticação
-        if (authLoading || permissionsLoading) {
-          return;
-        }
-
-        // Verificar autenticação
-        if (requireAuthentication && !user) {
-          loggingService.warn('Acesso não autorizado: usuário não autenticado');
-          setIsAuthorized(false);
-          return;
-        }
-
-        // Se não há permissões requeridas, apenas autenticação é suficiente
-        if (requiredPermissions.length === 0) {
-          setIsAuthorized(true);
-          return;
-        }
-
-        // Verificar permissões
-        const hasRequired = hasPermissions(requiredPermissions, requireAllPermissions);
-
-        if (!hasRequired) {
-          loggingService.warn('Acesso não autorizado: usuário sem permissões necessárias', {
-            userId: user?.id,
-            requiredPermissions,
-          });
-        }
-
-        setIsAuthorized(hasRequired);
-      } catch (error) {
-        loggingService.error('Erro ao verificar autorização', { error });
-        setIsAuthorized(false);
-      }
-    };
-
-    checkAuthorization();
-  }, [
-    authLoading,
-    permissionsLoading,
-    user,
-    requiredPermissions,
-    requireAllPermissions,
-    requireAuthentication,
-    hasPermissions,
-  ]);
+    if (isAuthorized !== false) return;
+    if (authorizationFailed) {
+      loggingService.error('Erro ao verificar autorização', { error: authorizationError });
+    } else if (requireAuthentication && !user) {
+      loggingService.warn('Acesso não autorizado: usuário não autenticado');
+    } else {
+      loggingService.warn('Acesso não autorizado: usuário sem permissões necessárias', {
+        userId: user?.id,
+        requiredPermissions,
+      });
+    }
+  }, [isAuthorized, authorizationFailed, authorizationError, user, requiredPermissions,
+    requireAllPermissions, requireAuthentication, hasPermissions]);
 
   // Redirecionamento quando não autorizado
   useEffect(() => {
