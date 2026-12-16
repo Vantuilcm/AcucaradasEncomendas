@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useLayoutEffect } from 'react';
 import { View, StyleSheet, TouchableOpacity, Alert } from 'react-native';
 import { IconButton, Text, useTheme } from 'react-native-paper';
 import { useAuth } from '../contexts/AuthContext';
@@ -13,11 +13,28 @@ interface ProductSocialActionsProps {
   onShare?: () => void;
 }
 
-export function ProductSocialActions({ product, onShare }: ProductSocialActionsProps) {
+export function ProductSocialActions(props: ProductSocialActionsProps) {
+  const { user } = useAuth();
+  const userId = UserUtils.getUserId(user);
+  return <ProductSocialActionsSession key={JSON.stringify([userId || null, props.product?.id || null])} {...props} />;
+}
+
+function ProductSocialActionsSession({ product, onShare }: ProductSocialActionsProps) {
   const theme = useTheme();
   const { user } = useAuth();
   const [inWishlist, setInWishlist] = useState(false);
   const [loading, setLoading] = useState(false);
+  const live = useRef(false);
+  const sequence = useRef(0);
+  const mutation = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+      sequence.current++;
+      mutation.current = null;
+    };
+  }, []);
 
   const socialService = SocialService.getInstance();
   const wishlistService = WishlistService.getInstance();
@@ -25,14 +42,15 @@ export function ProductSocialActions({ product, onShare }: ProductSocialActionsP
   // Verificar se o produto está na lista de desejos do usuário
   useEffect(() => {
     let isMounted = true;
+    const request = sequence.current;
     
     const checkWishlist = async () => {
       try {
         const userId = UserUtils.getUserId(user);
-        if (!userId || !product?.id) return;
+        if (!userId || !product?.id || mutation.current !== null) return;
         
         const isInList = await wishlistService.isInWishlist(userId, product.id);
-        if (isMounted) {
+        if (isMounted && live.current && sequence.current === request) {
           setInWishlist(isInList);
         }
       } catch (error) {
@@ -68,6 +86,7 @@ export function ProductSocialActions({ product, onShare }: ProductSocialActionsP
 
   // Função para adicionar/remover da lista de desejos
   const handleWishlist = async () => {
+    if (!live.current || mutation.current !== null || loading) return;
     const userId = UserUtils.getUserId(user);
     if (!userId) {
       Alert.alert(
@@ -86,26 +105,32 @@ export function ProductSocialActions({ product, onShare }: ProductSocialActionsP
       return;
     }
 
+    if (!product?.id) return;
+    const request = ++sequence.current;
+    mutation.current = request;
+    const isCurrent = () => live.current && mutation.current === request;
     try {
-      if (!product?.id) return;
       setLoading(true);
-
-      if (inWishlist) {
-        await wishlistService.removeFromWishlist(userId, product.id);
-        setInWishlist(false);
-        // Feedback tátil
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      } else {
-        await wishlistService.addToWishlist(userId, product.id);
-        setInWishlist(true);
-        // Feedback tátil
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      const confirmed = inWishlist
+        ? await wishlistService.removeFromWishlist(userId, product.id)
+        : await wishlistService.addToWishlist(userId, product.id);
+      if (!isCurrent()) return;
+      if (confirmed !== true) {
+        Alert.alert('Erro', 'Não foi possível atualizar sua lista de desejos.');
+        return;
       }
+      setInWishlist(!inWishlist);
+      Haptics.impactAsync(inWishlist ? Haptics.ImpactFeedbackStyle.Light : Haptics.ImpactFeedbackStyle.Medium);
     } catch (error) {
-      console.error('Erro ao atualizar lista de desejos:', error);
-      Alert.alert('Erro', 'Não foi possível atualizar sua lista de desejos.');
+      if (isCurrent()) {
+        console.error('Erro ao atualizar lista de desejos:', error);
+        Alert.alert('Erro', 'Não foi possível atualizar sua lista de desejos.');
+      }
     } finally {
-      setLoading(false);
+      if (isCurrent()) {
+        mutation.current = null;
+        setLoading(false);
+      }
     }
   };
 
