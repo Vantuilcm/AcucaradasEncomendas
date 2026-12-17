@@ -73,28 +73,21 @@ export class WishlistService {
         throw new Error('Não foi possível encontrar ou criar a lista de desejos');
       }
 
-      // Verificar se o produto já está na lista
-      const exists = wishlist.items.some(item => item.productId === productId);
+      const wishlistRef = f.doc(db, 'wishlists', wishlist.id);
+      const dateAdded = new Date();
+      return await f.runTransaction(async (transaction: any) => {
+        const snapshot = await transaction.get(wishlistRef);
+        if (!snapshot.exists()) return false;
+        const current = snapshot.data() as Wishlist;
+        if (current.userId !== userId || !Array.isArray(current.items)) return false;
+        if (current.items.some(item => item.productId === productId)) return true;
 
-      if (exists) {
-        return true; // Produto já está na lista
-      }
-
-      // Adicionar produto à lista
-      const updatedItems = [
-        ...wishlist.items,
-        {
-          productId,
-          dateAdded: new Date(),
-        },
-      ];
-
-      await f.updateDoc(f.doc(db, 'wishlists', wishlist.id), {
-        items: updatedItems as any,
-        dateUpdated: new Date(),
+        transaction.update(wishlistRef, {
+          items: [...current.items, { productId, dateAdded }],
+          dateUpdated: new Date(),
+        });
+        return true;
       });
-
-      return true;
     } catch (error) {
       console.error('Erro ao adicionar produto à lista de desejos:', error);
       return false;
@@ -112,15 +105,19 @@ export class WishlistService {
         return false;
       }
 
-      // Filtrar o produto a ser removido
-      const updatedItems = wishlist.items.filter(item => item.productId !== productId);
+      const wishlistRef = f.doc(db, 'wishlists', wishlist.id);
+      return await f.runTransaction(async (transaction: any) => {
+        const snapshot = await transaction.get(wishlistRef);
+        if (!snapshot.exists()) return false;
+        const current = snapshot.data() as Wishlist;
+        if (current.userId !== userId || !Array.isArray(current.items)) return false;
 
-      await f.updateDoc(f.doc(db, 'wishlists', wishlist.id), {
-        items: updatedItems as any,
-        dateUpdated: new Date(),
+        transaction.update(wishlistRef, {
+          items: current.items.filter(item => item.productId !== productId),
+          dateUpdated: new Date(),
+        });
+        return true;
       });
-
-      return true;
     } catch (error) {
       console.error('Erro ao remover produto da lista de desejos:', error);
       return false;
