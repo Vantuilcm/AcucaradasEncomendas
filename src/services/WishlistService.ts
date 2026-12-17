@@ -132,12 +132,16 @@ export class WishlistService {
    */
   public async isInWishlist(userId: string, productId: string): Promise<boolean> {
     try {
-      const wishlist = await this.getWishlistByUserId(userId);
+      const wishlistsRef = f.collection(db, 'wishlists');
+      const querySnapshot = await f.getDocs(
+        f.query(wishlistsRef, f.where('userId', '==', userId))
+      );
 
-      if (!wishlist) {
+      if (querySnapshot.empty) {
         return false;
       }
 
+      const wishlist = querySnapshot.docs[0].data() as Omit<Wishlist, 'id'>;
       return wishlist.items.some(item => item.productId === productId);
     } catch (error) {
       console.error('Erro ao verificar produto na lista de desejos:', error);
