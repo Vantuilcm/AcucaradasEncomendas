@@ -34,7 +34,7 @@ export class WishlistService {
    */
   public async getWishlistByUserId(userId: string): Promise<Wishlist | null> {
     try {
-      const wishlistsRef = f.collection(db, 'wishlists');
+      const wishlistsRef = f.collection('wishlists');
       const querySnapshot = await f.getDocs(
         f.query(wishlistsRef, f.where('userId', '==', userId))
       );
@@ -50,8 +50,20 @@ export class WishlistService {
           dateUpdated: new Date(),
         };
 
-        const wishlistRef = await f.addDoc(wishlistsRef, newWishlist as any);
-        return { id: wishlistRef.id, ...newWishlist };
+        if (!userId) return null;
+        const id = 'wishlist_uid_' + encodeURIComponent(userId);
+        if (id.length > 1500) return null;
+        const wishlistRef = f.doc(db, 'wishlists', id);
+        return await f.runTransaction(async (transaction: any) => {
+          const snapshot = await transaction.get(wishlistRef);
+          if (snapshot.exists()) {
+            const current = snapshot.data() as Wishlist;
+            if (current.userId !== userId || !Array.isArray(current.items)) return null;
+            return { ...current, id };
+          }
+          transaction.set(wishlistRef, newWishlist);
+          return { id, ...newWishlist };
+        });
       }
 
       const wishlistDoc = querySnapshot.docs[0];
@@ -129,7 +141,7 @@ export class WishlistService {
    */
   public async isInWishlist(userId: string, productId: string): Promise<boolean> {
     try {
-      const wishlistsRef = f.collection(db, 'wishlists');
+      const wishlistsRef = f.collection('wishlists');
       const querySnapshot = await f.getDocs(
         f.query(wishlistsRef, f.where('userId', '==', userId))
       );
