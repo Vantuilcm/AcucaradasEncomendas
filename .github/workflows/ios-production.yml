@@ -2,13 +2,9 @@ name: 🚀 iOS ULTRA STABLE V4 (LOCAL)
 
 concurrency:
   group: ios-release-v4
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 on:
-  push:
-    branches:
-      - prod-release-1170
-      - release-stable-1168
   workflow_dispatch:
     inputs:
       release_approved:
@@ -20,6 +16,16 @@ on:
         description: 'SHA completo (40 hex minúsculos) do commit fonte previamente aprovado'
         required: true
         type: string
+      build_1340_availability_confirmed:
+        description: 'Confirm prior ASC/EAS build 1340 availability and cost gate'
+        required: true
+        default: false
+        type: boolean
+      submit_approved:
+        description: 'Approve automatic upload to App Store Connect (not public release)'
+        required: true
+        default: false
+        type: boolean
 
 jobs:
   ios-local-pipeline:
@@ -64,16 +70,21 @@ jobs:
         env:
           RELEASE_APPROVED: ${{ inputs.release_approved }}
           EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
+          BUILD_1340_AVAILABILITY_CONFIRMED: ${{ inputs.build_1340_availability_confirmed }}
+          SUBMIT_APPROVED: ${{ inputs.submit_approved }}
         run: |
           set -euo pipefail
           if [ "${GITHUB_EVENT_NAME:-}" != "workflow_dispatch" ] || [ "${RELEASE_APPROVED:-false}" != "true" ]; then
             echo "FAIL: explicit release approval required"
             exit 1
           fi
+          [ "${GITHUB_RUN_ATTEMPT}" = "1" ] || { echo 'FAIL: rerun forbidden'; exit 1; }
+          [ "${BUILD_1340_AVAILABILITY_CONFIRMED}" = "true" ] || { echo 'FAIL: availability and cost evidence required'; exit 1; }
+          [ "${SUBMIT_APPROVED}" = "true" ] || { echo 'FAIL: automatic ASC upload approval required'; exit 1; }
           echo "=== Production contract gate (no secrets printed) ==="
           # B03 release: ORIGINAL is pre-B03 port (10620551). B03 lineage is not a descendant of 1311.
-          # Build 1319: exclusive release contract branch on M337 validated baseline; allowlist = exact ORIGINAL..HEAD.
-          EXPECT_BRANCH='safe/ae-finalization-g6-build-r5-contract-v1'
+          # Build 1340: R81 contract over R75_R2; allowlist = exact ORIGINAL..HEAD.
+          EXPECT_BRANCH='safe/ae-g7-production-build-1340-r81'
           ORIGINAL_SHA='10620551d4aab848c1b6dde35609bdfe91723c7d'
           if [ "${GITHUB_REF_NAME}" != "${EXPECT_BRANCH}" ]; then
             echo "FAIL: GITHUB_REF_NAME mismatch"
@@ -101,6 +112,9 @@ jobs:
             echo "FAIL: expected_source_sha != HEAD"
             exit 1
           fi
+          [ "$(git rev-list --parents -n 1 HEAD)" = "$HEAD_SHA 0d0a35a4026cb9420a2428ebffff9304084dad6b" ] || { echo 'FAIL: R81 must be a single commit on R75_R2'; exit 1; }
+          R81_PATHS=$(git diff --name-only --no-renames '0d0a35a4026cb9420a2428ebffff9304084dad6b' HEAD)
+          [ "$R81_PATHS" = "$(printf '%s\n' '.github/workflows/ios-production.yml' 'app.json' 'version-state.json')" ] || { echo 'FAIL: R81 scope mismatch'; exit 1; }
           echo "PASS: source SHA identity matched"
           if ! git merge-base --is-ancestor "${ORIGINAL_SHA}" HEAD; then
             echo "FAIL: Original commit is not an ancestor of HEAD"
@@ -129,10 +143,14 @@ jobs:
             'src/App.tsx' \
             'src/components/PrintOrderButton.tsx' \
             'src/components/ProductGrid.tsx' \
+            'src/components/ProductSocialActions.tsx' \
+            'src/components/ProtectedRoute.tsx' \
             'src/components/admin/AdminElectricBicycleClassificationPanel.tsx' \
             'src/components/admin/AdminElectricOperationalAuthorizationPanel.tsx' \
             'src/components/admin/AdminModalityReapprovalPanel.tsx' \
+            'src/contexts/AuthContext.tsx' \
             'src/hooks/driverOnboardingPersonalStore.ts' \
+            'src/hooks/usePermissions.ts' \
             'src/navigation/AppNavigator.tsx' \
             'src/screens/AddEditProductScreen.tsx' \
             'src/screens/AdminDashboardScreen.tsx' \
@@ -142,7 +160,9 @@ jobs:
             'src/screens/ClaraDemandCardContent.tsx' \
             'src/screens/DeliveryDriverRegistration.tsx' \
             'src/screens/DriverDocumentsScreen.tsx' \
+            'src/screens/DriverHomeScreen.tsx' \
             'src/screens/DriverVehicleScreen.tsx' \
+            'src/screens/EditProfileScreen.tsx' \
             'src/screens/EntregadorProfileScreen.tsx' \
             'src/screens/InventoryManagementScreen.tsx' \
             'src/screens/OrderCompletedScreen.tsx' \
@@ -155,6 +175,7 @@ jobs:
             'src/screens/ScheduleDeliveryScreen.tsx' \
             'src/screens/ScheduledOrdersScreen.tsx' \
             'src/screens/StoreDetailsScreen.tsx' \
+            'src/screens/StoreHoursScreen.tsx' \
             'src/screens/__tests__/AdminElectricBicycleClassification.m290.test.tsx' \
             'src/screens/__tests__/AdminElectricOperationalAuthorization.m299.test.tsx' \
             'src/screens/__tests__/AdminElectricProposalClassification.m297.test.tsx' \
@@ -173,6 +194,7 @@ jobs:
             'src/services/DeliveryDriverService.ts' \
             'src/services/DemandForecastCore.isolated-tests.cjs' \
             'src/services/DemandForecastCore.ts' \
+            'src/services/LocationService.ts' \
             'src/services/ModalityChangeRequestService.ts' \
             'src/services/OrderService.ts' \
             'src/services/ProducerFinancialInsightCore.isolated-tests.cjs' \
@@ -180,6 +202,7 @@ jobs:
             'src/services/ProductService.ts' \
             'src/services/ReportService.ts' \
             'src/services/StoreService.ts' \
+            'src/services/WishlistService.ts' \
             'src/services/__tests__/OrderService.acceptOrderAtomic.courierUid.test.ts' \
             'src/services/__tests__/OrderService.acceptOrderAtomic.eligibility.m332.test.ts' \
             'src/types/DeliveryDriver.ts' \
@@ -212,8 +235,8 @@ jobs:
           done <<EOF
           ${G06_INTEGRITY_FILES}
           EOF
-          # DriverHomeScreen: approved post-G06 recovery 882afe21 (exact blob)
-          APPROVED_RECOVERY_DRIVER_HOME_BLOB='e17cfc89b137b7a0c7173c5d45a0658c7dcefe78'
+          # DriverHomeScreen: approved R57 local port (exact blob)
+          APPROVED_RECOVERY_DRIVER_HOME_BLOB='6be74153fc3394ee34e13c9804c0a6487ee6a8ff'
           HEAD_DRIVER_HOME_BLOB=$(git rev-parse 'HEAD:src/screens/DriverHomeScreen.tsx')
           if [ "${HEAD_DRIVER_HOME_BLOB}" != "${APPROVED_RECOVERY_DRIVER_HOME_BLOB}" ]; then
             echo "FAIL: DriverHomeScreen blob is not the approved recovery blob"
@@ -346,9 +369,11 @@ jobs:
         run: |
           set -euo pipefail
           echo "🔄 [ENFORCE] Sincronizando Build Number..."
+          [ "$(jq -er '.expo.ios.buildNumber' app.json)" = '1339' ] || { echo 'FAIL: iOS floor mismatch'; exit 1; }
+          [ "$(jq -er '.buildNumber' version-state.json)" = '1339' ] || { echo 'FAIL: state floor mismatch'; exit 1; }
           node scripts/ci/force-build-number.js --run
           TARGET_VERSION='1.1.8'
-          TARGET_BUILD='1319'
+          TARGET_BUILD='1340'
           TARGET_BUNDLE='com.acucaradas.encomendas'
           APP_VERSION=$(jq -er '.expo.version' app.json)
           STATE_VERSION=$(jq -er '.version' version-state.json)
@@ -385,14 +410,52 @@ jobs:
           chmod +x ./scripts/ci/ios-build-guardian.sh
           ./scripts/ci/ios-build-guardian.sh
 
+      - name: R81 Attest single production IPA 1340
+        id: r81_ipa
+        run: |
+          set -euo pipefail
+          python3 - <<'PY_IPA'
+          import hashlib, os, pathlib, plistlib, re, zipfile
+          def require(ok, reason):
+              if not ok:
+                  raise SystemExit("FAIL: " + reason)
+          paths = list(pathlib.Path(".").glob("*.ipa"))
+          require(len(paths) == 1, "exactly one root IPA")
+          ipa = paths[0]
+          require(ipa.is_file() and not ipa.is_symlink(), "regular IPA required")
+          require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*[.]ipa", ipa.name), "unsafe IPA filename")
+          with zipfile.ZipFile(ipa) as z:
+              names = z.namelist()
+              roots = [n for n in names if re.fullmatch(r"Payload/[^/]+[.]app/Info[.]plist", n)]
+              require(len(roots) == 1, "unique application plist")
+              info = roots[0]
+              firebase = info.rsplit("/", 1)[0] + "/GoogleService-Info.plist"
+              def load_plist(name):
+                  require(names.count(name) == 1 and z.getinfo(name).file_size <= 1048576, "plist identity")
+                  return plistlib.loads(z.read(name))
+              app, fb = load_plist(info), load_plist(firebase)
+              require(str(app.get("CFBundleVersion")) == "1340", "IPA build number")
+              require(app.get("CFBundleShortVersionString") == "1.1.8", "IPA version")
+              require(app.get("CFBundleIdentifier") == "com.acucaradas.encomendas", "IPA bundle")
+              require(fb.get("PROJECT_ID") == "acucaradas-encomendas", "native Firebase project")
+              require(fb.get("BUNDLE_ID") == "com.acucaradas.encomendas", "native Firebase bundle")
+          with ipa.open("rb") as f:
+              digest = hashlib.sha256()
+              for chunk in iter(lambda: f.read(1048576), b""):
+                  digest.update(chunk)
+          h = digest.hexdigest()
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write("path=./" + ipa.name + "\nsha256=" + h + "\n")
+          print("IPA_SHA256=" + h)
+          print("IPA_BYTES=" + str(ipa.stat().st_size))
+          print("IPA_IDENTITY_1340=PASS")
+          PY_IPA
       - name: 📦 Upload Production IPA Artifact
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: production-ipa-v4
-          path: |
-            build-*.ipa
-            *.ipa
+          path: ${{ steps.r81_ipa.outputs.path }}
           if-no-files-found: error
           retention-days: 7
 
@@ -423,3 +486,28 @@ jobs:
           shasum -a 256 "$IPA" | awk '{ print "IPA_SHA256=" $1 }'
           echo "IPA_FILE=$IPA"
           eas submit --platform ios --path "$IPA" --profile production_v13 --non-interactive --wait
+      - name: R81 Automatic iOS ASC upload 1340 (single attempt)
+        if: ${{ success() && github.run_attempt == 1 && inputs.submit_approved && inputs.build_1340_availability_confirmed }}
+        env:
+          IPA_PATH: ${{ steps.r81_ipa.outputs.path }}
+          IPA_SHA256: ${{ steps.r81_ipa.outputs.sha256 }}
+          EXPECTED_SOURCE_SHA: ${{ inputs.expected_source_sha }}
+        run: |
+          set -euo pipefail
+          [ "${GITHUB_RUN_ATTEMPT}" = "1" ] || exit 1
+          [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] || exit 1
+          [ "$(git rev-parse HEAD)" = "${EXPECTED_SOURCE_SHA}" ] || exit 1
+          [ "${EXPECTED_SOURCE_SHA}" = "${GITHUB_SHA}" ] || exit 1
+          [ "${EAS_PROFILE}" = "production_v13" ] || exit 1
+          [ "${SKIP_SUBMIT}" = "true" ] || exit 1
+          [ "${APP_ENV}" = "production" ] || exit 1
+          [ "${EXPO_PUBLIC_APP_ENV}" = "production" ] || exit 1
+          [ "${EXPO_PUBLIC_ENABLE_STRIPE_PAYMENTS}" = "false" ] || exit 1
+          [ "${EXPO_PUBLIC_FIREBASE_PROJECT_ID}" = "acucaradas-encomendas" ] || exit 1
+          [ "${BUILD_NUMBER}" = "1340" ] || exit 1
+          printf '%s' "${IPA_PATH}" | grep -Eq '^[.]/[A-Za-z0-9][A-Za-z0-9._-]*[.]ipa$' || exit 1
+          printf '%s' "${IPA_SHA256}" | grep -Eq '^[a-f0-9]{64}$' || exit 1
+          [ -f "${IPA_PATH}" ] && [ ! -L "${IPA_PATH}" ] || exit 1
+          [ "$(shasum -a 256 "${IPA_PATH}" | awk '{print $1}')" = "${IPA_SHA256}" ] || exit 1
+          echo "R81_ASC_UPLOAD_ATTEMPT=1"
+          eas submit --platform ios --path "${IPA_PATH}" --profile production_v13 --non-interactive --wait
